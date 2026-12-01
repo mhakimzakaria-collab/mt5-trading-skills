@@ -1,0 +1,24 @@
+# Asset universe. Copy to config/universe.yaml to customise (that copy is gitignored).
+# Each canonical name lists broker aliases. Resolution order (never guesses):
+#   explicit broker_symbol -> exact -> case-insensitive exact (canonical, then aliases)
+#   -> alias/canonical root + one known suffix -> otherwise NOT_FOUND / AMBIGUOUS.
+known_suffixes: [".m", ".r", ".a", ".i", ".pro", ".ecn", ".raw", ".std", "-ecn", "-pro", "_i", "+", "#", "m", "."]
+
+symbols:
+  - {canonical: XAUUSD, class: metal,     aliases: [GOLD, XAUUSD]}
+  - {canonical: XAGUSD, class: metal,     aliases: [SILVER, XAGUSD]}
+  - {canonical: EURUSD, class: fx,        aliases: []}
+  - {canonical: GBPUSD, class: fx,        aliases: []}
+  - {canonical: USDJPY, class: fx,        aliases: []}
+  - {canonical: AUDUSD, class: fx,        aliases: []}
+  - {canonical: USDCHF, class: fx,        aliases: []}
+  - {canonical: USDCAD, class: fx,        aliases: []}
+  - {canonical: NAS100, class: index,     aliases: [USTEC, US100, NDX100, NAS100]}
+  - {canonical: US30,   class: index,     aliases: [DJ30, WS30, DOW30, US30]}
+  - {canonical: SPX500, class: index,     aliases: [US500, SP500, SPX500]}
+  - {canonical: GER40,  class: index,     aliases: [DE40, GER40, DAX40, GER30, DE30]}
+  - {canonical: WTI,    class: energy,    aliases: [USOIL, XTIUSD, USOUSD, WTI, CL, SPOTCRUDE]}
+  - {canonical: BRENT,  class: energy,    aliases: [UKOIL, XBRUSD, UKOUSD, BRENT, SPOTBRENT]}
+
+# Pin a broker name here if discovery reports AMBIGUOUS, e.g.  NAS100: USTEC
+broker_symbol_overrides: {}

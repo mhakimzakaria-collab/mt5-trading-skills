@@ -1,0 +1,24 @@
+# Risk settings (approved 2026-12-01). Copy to config/risk.yaml to customise.
+# Used by Phase 4 trade plans (account-aware eligibility) and informational affordability figures.
+start_balance: 100.0
+account_currency: USD
+leverage: 500
+fixed_lot: 0.01
+single_entry_only: true          # no grid, martingale or layering
+risk_cap_pct: 2.0                # DEFAULT. Never raised automatically to qualify a trade.
+research_scenarios:              # used only when explicitly selected (--risk-scenario)
+  moderate: 3.0
+  wide: 5.0
+kill_switch:
+  hard_stop_balance: 50.0        # applies until the HWM first reaches the threshold
+  hwm_threshold: 300.0           # once reached, the flag is permanent
+  trailing_drawdown_pct: 25.0    # from the persistent HWM, even if balance later falls below 300
+  basis: performance_balance     # realized balance minus net deposits/withdrawals (state/cashflows.yaml)
+margin_cap_pct_of_free: 50.0
+max_open_positions: 1
+open_positions: 0                # declared manually (position queries stay blocked by the read-only adapter)
+costs:
+  commission_per_lot_round_turn: null   # account currency; null = UNKNOWN (disclosed in every plan, not guessed)
+  slippage_spread_fraction: 0.5         # assumed slippage per side as a fraction of the reference spread
+max_daily_loss_pct: 6.0
+max_consecutive_losses: 3

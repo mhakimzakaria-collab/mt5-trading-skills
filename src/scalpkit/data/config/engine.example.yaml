@@ -1,0 +1,168 @@
+# Engine settings. Copy to config/engine.yaml to customise.
+mt5:
+  terminal_path: auto          # attach to the running terminal; no login/password is ever read
+  connect_timeout_ms: 60000
+  connect_retries: 2
+  require_running_terminal: true   # refuse instead of letting initialize() launch MT5
+  select_symbols: true         # symbol_select(): adds a symbol to Market Watch so quotes/history load (not trading)
+
+account:
+  read_balance: true           # approved 2026-12-01: read-only balance/equity/margin/free margin
+                               # (snapshots containing them live in runs/, which is gitignored)
+
+clock:
+  probe_symbols: [EURUSD, XAUUSD, GBPUSD, USDJPY]  # first resolvable, live one is used
+  tick_probe_seconds: 8        # watch the tick advance to prove it is live
+  session_window_days: 30      # sessions enabled only if all consistent clocks agree over this window
+  state_file: state/clock_observations.json
+
+candles:
+  timeframes: [D1, H1, M30, M15, M5, M1]
+  bars: {D1: 300, H1: 500, M30: 500, M15: 500, M5: 500, M1: 500}
+  min_closed_bars: {D1: 120, H1: 300, M30: 300, M15: 300, M5: 300, M1: 300}
+
+market:
+  stale_quote_seconds: 60
+  quote_wait_seconds: 5        # wait for a first tick after symbol_select before declaring NO_QUOTE
+  history_sync_wait_seconds: 10  # newly added symbols: re-fetch until history is stable
+  # Preliminary spread gates (Phase 3 replaces these with time-of-day medians)
+  max_spread_to_atr_m5: 0.25
+  m1_max_spread_to_atr: 0.10
+
+gaps:                          # raw broker-axis gap classification (core/gaps.py); candles are never filled
+  session_break_minutes: 90
+  weekend_max_hours: 56          # measured as missing time (gap minus one bar)
+  holiday_weekend_max_hours: 124   # e.g. Christmas closures spanning a weekend
+  holiday_max_hours: 50            # midweek closures up to two trading days (25-26 Dec, 31 Dec-1 Jan)
+  recurring_max_hours: 6           # daily pauses (GER40/Brent ~3 h) learned from >= 2 earlier occurrences
+  recurring_min_prior: 2
+  short_closure_max_hours: 8       # early closes (e.g. Thanksgiving) keep continuity; longer midweek holes break it
+
+snd:                           # supply & demand engine (engines/snd.py); all thresholds are ATR multiples
+  timeframes: [H1, M30, M15, M5] # zones are not built from M1 (timing only) or D1 (levels only)
+  atr_period: 14
+  warmup_bars: 30                # bars inside a continuous segment before a base may be used
+  base_max_body_ratio: 0.5       # base candle: body/range <= 0.5 ...
+  base_max_range_atr: 1.0        # ... and range <= 1.0 x ATR(prev)
+  base_max_count: 5              # 1..5 base candles; longer consolidations are not zones
+  base_zone_max_range_atr: 1.5   # whole base range <= 1.5 x ATR
+  leg_min_body_ratio: 0.6        # leg (impulse) candle: body/range >= 0.6 ...
+  leg_min_range_atr: 1.0         # ... and range >= 1.0 x ATR(prev)
+  leg_in_max_bars: 3
+  leg_in_min_atr: 1.0            # net leg-in move >= 1.0 x ATR
+  leg_out_max_bars: 3
+  departure_min_atr: 2.0         # leg-out must travel >= 2.0 x ATR from the proximal line
+  min_body_width_atr: 0.25       # narrower body-based zones use the wick for the proximal line
+  max_width_atr: 1.5             # wider zones rejected (stop would be too wide for scalping)
+  rearm_distance_atr: 0.5        # a new visit counts only after a close >= 0.5 ATR away
+  invalidation_close_atr: 0.10   # close beyond distal by >= 0.1 ATR invalidates
+  max_retests: 3                 # 3+ visits -> EXHAUSTED
+  max_age_bars: {D1: 120, H1: 240, M30: 240, M15: 192, M5: 288, M1: 480}
+  reaction_target_atr: 1.0       # reaction success = +1.0 ATR from proximal before a failing close
+  reaction_horizon_bars: 20
+  weights: {departure: 25, displacement: 15, base: 15, width: 10, speed: 10, freshness: 15, reaction_history: 10}
+  gap_assisted_departure: discount   # discount | reject | allow  (weekend / holiday / session gap inside the departure)
+
+snr:                           # support & resistance (engines/snr.py)
+  timeframes: [H1, M30, M15]
+  swing_k: {D1: 2, H1: 3, M30: 3, M15: 3, M5: 2, M1: 2}
+  cluster_tol_atr: 0.35        # second pivot within 0.35 ATR of a candidate confirms a level
+  min_band_atr: 0.15           # minimum level band width
+  touch_tol_atr: 0.10
+  break_close_atr: 0.25        # close beyond band by 0.25 ATR = break (wicks never break)
+  sweep_min_atr: 0.05          # wick beyond band by >= 0.05 ATR with close back = sweep & reclaim
+  rearm_atr: 0.5
+  false_break_bars: 2
+  accept_bars: 2
+  retest_window: 12
+  max_age_bars: {D1: 120, H1: 480, M30: 480, M15: 480, M5: 576, M1: 720}
+  recency_half_life_bars: 100
+  tf_weight: {D1: 1.0, H1: 1.0, M30: 0.8, M15: 0.6, M5: 0.4, M1: 0.2}
+  sessions:                    # local exchange-style hours; used only where candle UTC is verified
+    ASIA: [Asia/Tokyo, "09:00", "15:00"]
+    LONDON: [Europe/London, "08:00", "16:30"]
+    NEW_YORK: [America/New_York, "08:00", "17:00"]
+
+structure:                     # market structure (engines/structure.py)
+  internal: {k: 2, min_swing_atr: 0.5}
+  external: {k: 5, min_swing_atr: 1.5}   # only external breaks are "significant"
+  break_close_atr: 0.10        # close beyond swing by 0.1 ATR = BOS / CHoCH; wick-only = sweep / penetration
+  accept_bars: 2
+  disp_body_atr: 1.2
+  disp_body_ratio: 0.6
+
+volatility:
+  atr_period: 14
+  atr_long_period: 100
+  adx_period: 14
+  bb_period: 20
+  bb_std: 2.0
+  percentile_window: 200
+  adx_trend: 25.0
+  adx_range: 20.0
+  ratio_excessive: 2.0
+  range_excessive_atr: 3.0
+  ratio_expansion: 1.3
+  ratio_compression: 0.8
+  bbw_high_pct: 0.80
+  bbw_low_pct: 0.20
+  tv_window: 96
+  tv_z_threshold: 3.0
+
+spread:                        # historical candle spreads by session (UTC verified) or broker hour
+  min_obs: 20
+  elevated_ratio: 1.5
+  spike_ratio: 2.0
+  max_spread_to_atr: 0.25
+
+zone_groups:
+  link_gap_atr: 0.25
+  include_statuses: [ACTIVE_FRESH, ACTIVE_TESTED, EXHAUSTED]
+
+confluence:
+  setup_tf: M15
+  entry_tf: M5
+  htf: H1
+  prox_atr: 0.5
+  watch_atr: 3.0
+  max_chase_atr: 1.0           # confirmed but farther than this -> CONFIRMED_PRICE_DEPARTED
+  tap_recency_bars: 8
+  confirm_window_bars: 24
+  lookback_bars: 16
+  obstacle_atr: 1.0
+  weights: {zone_quality: 20, level_confluence: 15, htf_structure: 20, liquidity: 10, ltf_confirmation: 15, setup_structure: 10, volatility: 10}
+
+plan:                          # Phase 4 trade plans (decision/plan.py). PROVISIONAL until historical validation.
+  entry_dev_atr: 0.25            # max acceptable entry deviation beyond the entry range (no chasing)
+  max_chase_atr: 1.0
+  sl_buffer_atr: 0.15            # stop buffer = max(0.15 ATR, 2 x reference spread) beyond the structural anchor
+  sl_spread_mult: 2.0
+  sweep_window_atr: 1.0          # sweep extreme since the tap extends the anchor if within 1 ATR of the zone distal
+  swing_window_atr: 0.5
+  max_sl_atr: 2.5                # wider structural stops are technically INVALID for scalping (never tightened)
+  min_tp_atr: 0.5
+  tp_separation_atr: 0.5
+  merge_atr: 0.25
+  frontrun_atr: 0.05
+  min_rr_gross: 1.5              # technical minimum (TP1)
+  min_rr_net: 1.5                # execution minimum after estimated costs (account/execution check)
+  max_cost_share_of_sl: 0.15
+  potential_valid_bars_m15: 8
+  tapped_valid_bars_m5: 24
+  confirmed_valid_bars_m5: 6
+  stale_candle_seconds: 660
+  score_weights: {zone_quality: 15, snr_confluence: 10, market_structure: 15, htf_alignment: 15, entry_confirmation: 15, volatility: 10, execution: 10, net_rr: 10}
+
+indicators:                    # passed to mt5_gdrive.analysis.indicators (reused, unchanged)
+  ema_fast: 50
+  ema_slow: 200
+  adx_period: 14
+  atr_period: 14
+  atr_long_period: 100
+  bb_period: 20
+  bb_std: 2.0
+  slope_lookback: 10
+  vol_percentile_window: 500
+
+output:
+  runs_dir: runs

@@ -1,0 +1,39 @@
+# --- environments / build
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# --- runtime output and local state (raw market snapshots, account data, clock observations)
+runs/
+state/
+reports/
+*.log
+logs/
+
+# --- local (user) config copies; only *.example.yaml are tracked
+config/*.yaml
+!config/*.example.yaml
+
+# --- secrets / credentials (never commit)
+.env
+.env.*
+*.secret*
+*credential*
+*password*
+client_secret*.json
+token*.json
+*.pem
+*.key
+
+# --- local-only material (unsanitized phase reports, editor/agent settings, chart exports)
+private-reports/
+.claude/*
+!.claude/skills/
+.claude/settings.local.json
+phase*_charts/
+*.local.md

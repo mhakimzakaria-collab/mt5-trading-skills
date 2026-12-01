@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "masi-mt5"
+version = "0.4.0a0"
+description = "MT5 AI Scalping Intelligence (MASI): read-only multi-asset MT5 analysis with supply & demand, support & resistance, market structure, trade planning and risk management. Never places orders."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "mhakimzakaria-collab" }]
+keywords = ["metatrader5", "mt5", "technical-analysis", "supply-demand", "support-resistance", "scalping", "risk-management"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "PyYAML>=6.0",
+    "tzdata>=2024.1",
+]
+
+[project.urls]
+Repository = "https://github.com/mhakimzakaria-collab/mt5-trading-skills"
+Issues = "https://github.com/mhakimzakaria-collab/mt5-trading-skills/issues"
+
+[project.optional-dependencies]
+live = ["MetaTrader5>=5.0.45; sys_platform == 'win32'"]   # live terminal access (Windows only)
+
+[project.scripts]
+masi = "scalpkit.cli:main"
+scalpkit = "scalpkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+scalpkit = ["data/config/*.yaml"]

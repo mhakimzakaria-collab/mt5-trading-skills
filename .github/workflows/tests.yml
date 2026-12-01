@@ -1,0 +1,78 @@
+name: offline-tests
+
+# Offline only: fake MT5 module + synthetic candles. No broker login, no live terminal, no credentials,
+# no private dependencies, no secrets. The MetaTrader5 package is NOT installed (live use only).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install package (editable) and verify no MT5 dependency
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -c "import importlib.util, sys; sys.exit(1 if importlib.util.find_spec('MetaTrader5') else 0)" \
+            && echo "MetaTrader5 not installed: running fully offline"
+
+      - name: Offline test suite
+        shell: bash
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Synthetic demo smoke test
+        shell: bash
+        run: |
+          masi safety
+          masi demo --out demo-output
+          test -f demo-output/SYNTHETIC_plans.json
+          grep -q "SYNTHETIC" demo-output/SYNTHETIC_plans.txt
+
+  package:
+    name: build + clean-install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and sdist
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+          ls -l dist
+      - name: Install the wheel into a clean virtual environment and run from outside the source tree
+        shell: bash
+        run: |
+          python -m venv clean
+          if [ -f clean/Scripts/python.exe ]; then PY=clean/Scripts/python.exe; else PY=clean/bin/python; fi
+          $PY -m pip install --upgrade pip
+          $PY -m pip install dist/*.whl
+          mkdir outside && cd outside
+          ../$PY -m scalpkit init-config --dir cfg
+          ../$PY -m scalpkit demo --out demo
+          test -f demo/SYNTHETIC_plans.json
+          ../$PY -c "import scalpkit, sys; print(scalpkit.__version__, scalpkit.__file__); assert 'site-packages' in scalpkit.__file__"
