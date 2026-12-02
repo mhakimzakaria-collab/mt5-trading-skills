@@ -19,6 +19,7 @@ from ..core.config import load_config
 from ..engines import analysis, plan_runner
 from ..engines.snd_runner import snapshot_frame
 from . import config as rconfig
+from . import integrity
 
 SESSIONS = (("ASIA", 0, 7), ("LONDON", 7, 12), ("NEW_YORK", 12, 17), ("LATE", 17, 24))
 
@@ -136,7 +137,9 @@ def run(rc: dict, out_dir: str | Path | None = None, snap: dict | None = None, p
     rc = rconfig.merged(rc)
     base_cfg = load_config()
     snap = snap if snap is not None else open_snapshot(rc, base_cfg)
-    ehash = rconfig.evaluation_hash(rc)
+    dataset = integrity.dataset_fingerprint(snap, rc.get("symbols"))
+    fp = integrity.checkpoint_fingerprint(rc, engine_cfg(rc, copy.deepcopy(base_cfg)), dataset)
+    ehash = fp["hash"]
     want = {s.upper() for s in rc["symbols"]} if rc.get("symbols") else None
     tasks = []
     for idx, e in enumerate(snap["symbols"]):
@@ -154,14 +157,25 @@ def run(rc: dict, out_dir: str | Path | None = None, snap: dict | None = None, p
         if ck.exists():
             lines = ck.read_text(encoding="utf-8").splitlines()
             head = json.loads(lines[0]) if lines else {}
-            if head.get("evaluation_hash") != ehash:
-                raise ValueError(f"checkpoint {ck} belongs to a different evaluation config; use a new out_dir")
+            diff = integrity.fingerprint_diff(head.get("fingerprint"), fp)
+            if diff:
+                raise ValueError(f"checkpoint {ck} is incompatible with this run (differs in: {', '.join(diff)}); "
+                                 "results produced by different code, data or configuration are never reused: "
+                                 "use a new output directory or delete the checkpoint")
+            good = [lines[0]]
             for ln in lines[1:]:
                 if ln.strip():
-                    r = json.loads(ln)
+                    try:
+                        r = json.loads(ln)
+                    except json.JSONDecodeError:
+                        break                       # a torn last line (interrupted write) is recomputed
                     done[(r["symbol"], r["T"])] = r
+                    good.append(ln)
+            if len(good) != len([x for x in lines if x.strip()]):
+                ck.write_text("\n".join(good) + "\n", encoding="utf-8")
         else:
-            ck.write_text(json.dumps({"evaluation_hash": ehash, "config": rc}) + "\n", encoding="utf-8")
+            ck.write_text(json.dumps({"evaluation_hash": ehash, "fingerprint": fp, "config": rc}) + "\n",
+                          encoding="utf-8")
     name = {i: snap["symbols"][i]["canonical"] for i, _ in tasks}
     todo = [t for t in tasks if (name[t[0]], t[1]) not in done]
     fh = ck.open("a", encoding="utf-8") if ck else None
@@ -191,4 +205,5 @@ def run(rc: dict, out_dir: str | Path | None = None, snap: dict | None = None, p
     steps = [done[k] for k in sorted(wanted)]
     meta = {"run_id": snap.get("run_id"), "symbols": sorted({s["symbol"] for s in steps}),
             "offset_hours": (snap.get("clock") or {}).get("current_offset_hours")}
-    return {"config": rc, "evaluation_hash": ehash, "steps": steps, "snapshot_meta": meta, "snapshot": snap}
+    return {"config": rc, "evaluation_hash": ehash, "fingerprint": fp, "dataset": dataset, "steps": steps,
+            "snapshot_meta": meta, "snapshot": snap}

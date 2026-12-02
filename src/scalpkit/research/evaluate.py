@@ -1,8 +1,10 @@
 """From replay steps to trades and metrics: signals, simulated fills, splits, benchmark, bootstrap, attribution.
 
 All randomness is seeded. Holdout metrics are withheld unless the run explicitly unlocks the holdout; the first
-unlock writes a lock file with the full config hash, and a later unlock with a different config is refused, so
-the holdout cannot be used for tuning (it can be looked at once per frozen configuration).
+unlock is recorded in the shared holdout registry (research/integrity.py: keyed by data fingerprint and holdout
+period, independent of output directories and configuration names), and a later unlock with a different frozen
+configuration on overlapping data is refused, so the holdout cannot be used for tuning (it can be looked at once
+per frozen configuration). The registry is a governance safeguard, not a tamper-proof boundary.
 """
 
 from __future__ import annotations
@@ -11,7 +13,9 @@ import json
 import random
 from pathlib import Path
 
+from ..core.hashing import canonical_hash
 from . import config as rconfig
+from . import integrity
 from .fills import Bars, simulate
 from .replay import session_of
 
@@ -243,29 +247,38 @@ def attribution(rep: dict) -> dict:
             "sole_blocker": srt(sole), "advisory_failures": srt(adv), "not_evaluated": srt(ne)}
 
 
-# ----------------------------------------------------------------------------- holdout lock
-def _holdout_allowed(rc: dict, out_dir: Path | None) -> tuple[bool, str]:
+# ----------------------------------------------------------------------------- holdout registry (H-2)
+def _holdout_allowed(rc: dict, out_dir: Path | None = None, dataset: dict | None = None,
+                     bounds: list | None = None) -> tuple[bool, str]:
+    """Holdout metrics are released only with unlock_holdout AND the shared registry's consent
+    (research/integrity.py). The output directory plays no part in the decision; when given, a receipt of the
+    decision is written there for the record."""
     if not rc.get("unlock_holdout"):
         return False, "holdout locked (set unlock_holdout only once the configuration is frozen)"
-    if out_dir is None:
-        return False, "holdout unlock needs an output directory for the lock file"
-    lock = Path(out_dir) / "holdout.lock.json"
-    h = rconfig.config_hash(rc)
-    if lock.exists():
-        prev = json.loads(lock.read_text(encoding="utf-8"))
-        if prev.get("config_hash") != h:
-            return False, "holdout already unlocked for a different configuration: refused (no tuning on holdout)"
-        return True, "holdout unlocked (same frozen configuration as the lock file)"
-    lock.write_text(json.dumps({"config_hash": h, "config": rc}, indent=1), encoding="utf-8")
-    return True, "holdout unlocked for the first time; lock file written"
+    if dataset is None:              # no replay data at hand: identify the data by its declared source
+        h = canonical_hash({k: rc.get(k) for k in ("provider", "source", "symbols")})
+        dataset = {"content_hash": h, "symbols": {"*": {"hash": h, "timeframes": {}}}}
+        bounds = [("holdout", 0, 2 ** 62)]
+    ok, why, rec = integrity.holdout_unlock(rc, dataset, bounds or [])
+    if out_dir is not None:
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        (Path(out_dir) / "holdout_decision.json").write_text(
+            json.dumps({"allowed": ok, "reason": why, "frozen_config_hash": integrity.frozen_config_hash(rc),
+                        "note": "receipt only; the authoritative record is the shared holdout registry"}, indent=1),
+            encoding="utf-8")
+    return ok, why
 
 
 def report(rep: dict, out_dir: str | Path | None = None) -> dict:
     rc = rep["config"]
     out_dir = Path(out_dir) if out_dir else None
     sigs = signals(rep)
-    allowed, why = _holdout_allowed(rc, out_dir)
+    allowed, why = _holdout_allowed(rc, out_dir, rep.get("dataset"), split_bounds(rep["steps"], rc["splits"]))
     out = {"config_hash": rconfig.config_hash(rc), "evaluation_hash": rep["evaluation_hash"],
+           "frozen_config_hash": integrity.frozen_config_hash(rc),
+           "checkpoint_fingerprint": (rep.get("fingerprint") or {}).get("hash"),
+           "dataset_content_hash": (rep.get("dataset") or {}).get("content_hash"),
+           "holdout_registry": str(integrity.registry_path()),
            "snapshot": rep["snapshot_meta"], "profile": rc.get("profile"), "entry_types": rc.get("entry_types"),
            "steps": len(rep["steps"]), "signals": len(sigs), "splits": split_bounds(rep["steps"], rc["splits"]),
            "holdout": why, "attribution": attribution(rep), "scenarios": {},

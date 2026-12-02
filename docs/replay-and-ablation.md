@@ -22,11 +22,25 @@ python scripts/benchmark_replay.py                                    # before /
   binding / advisory / not-evaluated checks, executable order prices, expiry, zone timeframe, score, and the
   M15 regime.
 - **Signals.** The first `ENTRY_READY` per setup is the signal (single entry). Account-aware runs also
-  require `trade_eligibility == ELIGIBLE`.
+  require `trade_eligibility == ELIGIBLE`. Plans superseded by the single-entry rule and cross-type duplicates
+  (`duplicate_of`, see `snd-setup-lifecycle.md`) never become signals, so one opportunity gives at most one
+  simulated fill.
 - **Reproducible.** The config is one JSON dict (defaults in `research/config.py`). Its hash is written into
   every report and checkpoint.
-- **Resumable.** Per-step records go to `replay_steps.jsonl`. A rerun resumes from them, and a checkpoint
-  written under a different evaluation config is refused.
+- **Resumable, never stale (M-1).** Per-step records go to `replay_steps.jsonl`. The first line holds the
+  **checkpoint fingerprint** (`research/integrity.py`). A rerun resumes only when every component matches:
+  - checkpoint schema version;
+  - dataset content hash (SHA-256 of the candle rows of every symbol and timeframe used);
+  - code (package version + SHA-256 of every `scalpkit` source file);
+  - effective engine / risk configuration hash, after profile resolution, overrides and local config files;
+  - profile and effective entry types;
+  - execution assumptions (mode, risk scenario, fill policy, cost scenarios, slippage fraction);
+  - replay settings (provider, symbols, warm-up, stride, window, lookback, engine overrides);
+  - split fractions.
+
+  Otherwise the run stops with the list of differing components. Results from other code, data or
+  configuration are never reused. A torn last line (an interrupted write) is dropped and recomputed. Serial,
+  parallel and resumed runs give identical steps (`tests/test_phase41_corrective_research.py`).
 
 ## Metrics
 Each cost scenario reports:
@@ -41,9 +55,28 @@ Groups with fewer than 30 trades carry a sample warning.
 
 ## Research controls
 - **Splits.** 60 / 20 / 20 chronological train / validation / holdout, by evaluation time.
-- **Holdout lock.** Holdout metrics are withheld unless `unlock_holdout: true`. The first unlock writes
-  `holdout.lock.json` with the full config hash; a later unlock with a different config is **refused**. The
-  holdout can be read once per frozen configuration and cannot be used for tuning.
+- **Holdout registry (H-2).** Holdout metrics are withheld unless `unlock_holdout: true` **and** the shared
+  holdout registry agrees.
+  - **Location:** `$MASI_HOLDOUT_REGISTRY` if set, otherwise `~/.masi/research/holdout_registry.json`. It is
+    per user, outside the repository and independent of output directories, checkpoint locations,
+    configuration names and experiment names.
+  - **What is recorded:** the first unlock records the frozen configuration hash, per-symbol data
+    fingerprints and timeframes, and the holdout period. The frozen hash covers every key except run
+    mechanics and reporting (`workers`, `checkpoint`, `unlock_holdout`, `benchmark`, `bootstrap`) and names
+    (`name`, `experiment`, `label`, `notes`).
+  - **What is refused:** a later unlock by a **different** frozen configuration, when it shares a symbol whose
+    holdout period overlaps a recorded one. Shifting the split fractions does not escape this. For synthetic
+    data a refusal also needs identical candle content, because seeds share names and timestamps. The same
+    frozen configuration may read its holdout again.
+  - **Atomic updates:** an exclusive lock file serialises updates, so concurrent unlocks cannot both succeed. A
+    lock left by a crashed process is broken after 120 s. Each report states the registry used, and a
+    `holdout_decision.json` receipt is written to the output directory.
+  - **Lifecycle:** the registry grows by one entry per first unlock. To start a genuinely new study, use new
+    (later) data. Do not edit the registry.
+  - **Limitations:** this is a research-governance safeguard against *accidental* holdout reuse, **not** a
+    tamper-proof security boundary. Deleting or editing the file, or pointing `MASI_HOLDOUT_REGISTRY`
+    elsewhere, defeats it. It must never be committed (it lives outside the repository). The test suite
+    redirects it to a temporary file.
 - **Random-entry benchmark (seeded).** For every real trade: random market entries at evaluation times of the
   same symbol and split, in a random direction, with the same stop and target distances, costs and intrabar policy.
 - **Block bootstrap (seeded).** A moving-block bootstrap of the R series gives 90% intervals for expectancy and
