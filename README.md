@@ -5,7 +5,7 @@
 > ⚠️ **Experimental trading research software.**
 > - The framework is **read-only**. **Automated order execution is not supported.** MASI never places, modifies or closes orders.
 > - **Current Setup Scores are not win probabilities.** **Trading profitability has not been established.**
-> - **Phase 4.1** (opportunity calibration, on the `feature/phase-4.1-opportunity-calibration` branch, unreleased) adds a persistent setup lifecycle, entry types, trading profiles, diagnostics and an offline replay framework. **No profile or threshold has been calibrated on historical data yet.** A corrective checkpoint (time-correct setup membership, a shared holdout registry, checkpoint fingerprints, cross-type de-duplication and live-equivalent replay windows) is on the same branch; live validation has not been run.
+> - **Phase 4.1** (opportunity calibration, on the `feature/phase-4.1-opportunity-calibration` branch, unreleased) adds a persistent setup lifecycle, entry types, trading profiles, diagnostics and an offline replay framework. **No profile or threshold has been calibrated on historical data yet.** A corrective checkpoint (time-correct setup membership, a shared holdout registry, checkpoint fingerprints, cross-type de-duplication and live-equivalent replay windows) and a final SND entry-integrity correction (a Type 2 entry stays on the zone that was actually touched; EXHAUSTED zones never anchor a default entry) are on the same branch; live validation has not been run.
 > - Historical Asset Behaviour Profiling is **planned for Phase 5**. Claude skill slash commands are **not yet available**; today MASI is used through its command line.
 > - Read the [trading risk disclaimer](#trading-risk-disclaimer).
 
@@ -264,6 +264,7 @@ The offline suite uses a fake MT5 module and synthetic candles; it needs no term
 - multi-timeframe look-ahead and price-scaling invariance;
 - entry/stop/target arithmetic, money and margin, kill switches, lifecycle transitions, hard-rejection precedence;
 - packaged configuration and the CLI;
+- Phase 4.1 SND entry integrity: the original touched zone is preserved through merges and bridges (BUY and SELL), EXHAUSTED zones never anchor a default entry, no substitution when the touched zone ends, and the read-only closed-candle validation script.
 - Phase 4.1 corrective checkpoint: group membership changes (expiry, invalidation, join, split, merge, rolling window, restart, saved snapshot), cross-type de-duplication, holdout-registry bypasses and concurrency, checkpoint fingerprints, lookback modes, config migration, and the sanitized live-compare script.
 - Phase 4.1: BUY/SELL second-touch lifecycle regressions, mirrored execution costs, diagnostics, profile and entry-type isolation, replay determinism, prefix invariance, intrabar ambiguity, and optimisation equivalence (parallel workers, checkpoint resume, frame reuse).
 

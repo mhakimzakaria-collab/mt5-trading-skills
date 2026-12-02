@@ -200,3 +200,7 @@ should be measured on the first real dataset.
   1. the maintainer's review of this checkpoint;
   2. the local live validation (runbook), in particular the consecutive-scan continuity check on real data.
 - No merge, tag or release has been made, and Phase 5 has not been started.
+
+## 8. Follow-up
+The seed-4 entry-range case raised after this checkpoint is corrected in
+[`phase-4.1-entry-integrity.md`](phase-4.1-entry-integrity.md) (Option A and a narrow Option B; 401 tests).

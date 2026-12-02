@@ -6,6 +6,9 @@
 > the proposal below, the corrective report describes what was implemented. For example, the holdout registry
 > lives outside the repository (`~/.masi/research/`), not under `runs/research/`. The runbook and the sanitizer
 > named in section 9 are now `docs/live-validation-runbook.md` and `scripts/live_compare.py`.
+> A final SND entry-integrity correction followed (validated code commit `9aa47cc`, 401 tests): see
+> [`phase-4.1-entry-integrity.md`](phase-4.1-entry-integrity.md). The live-validation acceptance criteria now also
+> require a passing closed-candle check, consistent BUY/SELL order prices and an empty `BLOCKERS.txt`.
 
 
 | | |

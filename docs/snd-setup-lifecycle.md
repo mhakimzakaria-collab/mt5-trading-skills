@@ -101,9 +101,53 @@ The rules for the outcome:
   (highest Current Setup Score; `SINGLE_ENTRY_SUPERSEDED`). Replay signals also skip superseded plans.
 - Profile A1 enables a single entry type and is unaffected.
 
+## Type 2 entry integrity: the original touched zone (final correction)
+A Type 2 setup is the causal chain **first touch → confirmation → pullback** on one zone. That zone is the
+**original touched zone**: the usable member whose proximal edge the first-touch candle reached
+(`touched_zone_id`, `touched_zone_range`). It is fixed at the first touch, together with its touch evidence and
+the structural stop anchor.
+
+- **Entry range at confirmation** = the touched zone, intersected with the zones that
+  1. were already members of the group at the first touch,
+  2. are still members at the confirmation close,
+  3. strictly overlap the touched zone, and
+  4. are not EXHAUSTED at that close.
+
+  If those zones share no common range with the touched zone, the entry range is the touched zone itself. The
+  basis text says which case applied ("original touched zone …").
+- **Merges do not move the entry.** A zone that joins the group after the touch (a bridge, an adjacent
+  higher-timeframe zone, a later M5 zone) is context and confluence only. It never replaces the touched zone,
+  never moves the range onto an untouched zone, and never widens it. Timeframe priority never replaces the anchor.
+- **Second touches** count only at the touched zone's own proximal edge, while that zone is armed. A return that
+  reaches only an adjacent zone of the group is not a second touch.
+- **Touched zone no longer eligible.** When the touched zone is broken, expires or becomes EXHAUSTED before the
+  entry, the setup ends (INVALIDATED or EXPIRED, with `original touched zone … ended: …` as the reason). No other
+  zone is substituted. Another zone of the group can later host a new setup only at its own first distinct touch,
+  with a new identity and no inherited touch or confirmation evidence.
+- The invalidation (frozen anchor distal) and expiry rules are unchanged.
+- Before confirmation, the plan shows `reference_range`: the touched-zone range that would be frozen. It is
+  marked "not frozen until confirmation".
+
+### EXHAUSTED zones (default A1)
+A zone is EXHAUSTED from the close of its `max_retests`-th visit candle (snd default 3). EXHAUSTED zones stay in
+the context, structure, grouping, confluence and diagnostics layers; they are not removed globally. In default A1
+they never anchor or define a Type 2 entry:
+
+- an EXHAUSTED touched zone opens no setup (recorded in `exhausted_touch_skips`);
+- a touched zone that becomes EXHAUSTED before the entry ends the setup EXPIRED (a fill in the same candle takes
+  precedence);
+- an EXHAUSTED overlapping member is left out of the intersection (`excluded_exhausted_zone_ids`).
+
+`setup.exhausted_entry_anchor: true` is an **experimental, off-by-default, not approved** switch that keeps such
+zones. Any entry it produces carries `exhausted_entry_anchor: true`, `entry_range.exhausted_zone_ids` and an
+"EXPERIMENTAL" basis note, so research statistics can separate it.
+
+Type 1 (fresh first touch) and Type 3 (breakout retest) are not affected.
+
 ## Distinct touches
 A touch is a walk candle reaching the near edge (DEMAND: low ≤ edge; SUPPLY: high ≥ edge). It counts as
-**distinct** only while the zone defining that edge (the outermost usable member) is **armed**. Arming is
+**distinct** only while the zone defining that edge (the outermost usable member at the first touch; afterwards
+the original touched zone of a Type 2 setup) is **armed**. Arming is
 tracked per zone, so it survives group changes:
 
 - A zone starts armed if its first usable candle opens at least `rearm_atr` (0.5 × ATR(M15)) away from its edge.
@@ -126,7 +170,10 @@ touches never extend the expiry.
   - `confirmation` (type, timeframe, kind, level, `time_raw`, `visible_time_raw`, value)
   - `confirmation_latency_seconds`, `confirmation_age_seconds`
 - Entry geometry:
-  - `entry_range` (frozen at confirmation: low/high/near/far edge and basis)
+  - `touched_zone_id`, `touched_zone_range` (Type 2: the original touched zone), `reference_range` (before confirmation)
+  - `entry_range` (frozen at confirmation: low/high/near/far edge, basis, `touched_zone_id`, `zone_ids`,
+    `excluded_exhausted_zone_ids`)
+  - `exhausted_entry_anchor` (true only with the experimental switch)
   - `anchor` (frozen structural zone and distal)
 - Departure:
   - `departure` (departed, first departure time, maximum departure in ATR, returned to range, return time)

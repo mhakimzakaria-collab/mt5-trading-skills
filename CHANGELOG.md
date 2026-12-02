@@ -7,6 +7,27 @@ All notable changes to MT5 AI Scalping Intelligence (MASI). Versions follow [PEP
 No release tag. Profile A (the v0.4.0-alpha behaviour) is reproducible only from the tag
 (`scripts/baseline_compare.py`). A1, the new default, is **not** identical to A; the differences below are intentional.
 
+### Final SND entry-integrity correction
+Report: `docs/phase-reports/phase-4.1-entry-integrity.md`. Validated code commit `9aa47cc`.
+
+- **Type 2 entries stay on the original touched zone.** The zone touched at the first touch keeps the setup's
+  identity, touch evidence and structural stop anchor. The frozen entry range is that zone intersected with
+  overlapping, non-EXHAUSTED members present at the first touch; otherwise the touched zone. Zones that join
+  later (bridges, adjacent higher-timeframe zones) are context only; the range never moves to an untouched
+  zone or widens. Later touches count only at the touched zone's edge. If the touched zone is broken, expires
+  or becomes EXHAUSTED before the entry, the setup ends with an explicit reason and no zone is substituted.
+  Plans show `touched_zone_id` and `touched_zone_range`.
+- **EXHAUSTED zones never anchor a default A1 entry.** They stay in context, structure, grouping, confluence and
+  diagnostics. `setup.exhausted_entry_anchor` (default `false`) is experimental, not approved, and flags any
+  entry it allows.
+- Type 1 and Type 3, the risk policy, cost thresholds, single-entry policy and read-only adapter are unchanged.
+- **Intended effect:** fewer ENTRY_READY signals. In the synthetic rolling study, distinct ENTRY_READY setups go
+  from 4 to 2 (seed 4: the flagged merge case; seed 7: an EXHAUSTED H1 zone). No resurrection or duplicate.
+- `scripts/check_snapshot_candles.py`: read-only closed-candle validation of a saved snapshot against its own
+  observation time; used by the updated live-validation runbook (explicit blockers, per-scan symbol tables,
+  evidence privacy review).
+- **Tests:** 373 to 401 (28 added); none removed or weakened.
+
 ### Corrective checkpoint (findings of the Phase 4.1 acceptance review)
 Report: `docs/phase-reports/phase-4.1-corrective-checkpoint.md`. Review: `docs/phase-reports/phase-4.1-acceptance-report.md`.
 
