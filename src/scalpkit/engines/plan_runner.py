@@ -83,9 +83,13 @@ def single_entry(plans: list[dict]) -> None:
                                                "value": ready[0].get("setup_id") or ready[0]["group_id"], "threshold": 1})
 
 
-def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None) -> tuple[dict, dict, dict]:
-    frames = {tf: snapshot_frame(snap, e["broker_symbol"], tf) for tf in analysis.ALL_TFS}
-    res, P = analysis.run_symbol(e["canonical"], frames, cfg, quote=e.get("quote"), point=(e.get("spec") or {}).get("point"))
+def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None, frames: dict | None = None,
+                T: int | None = None, hash_result: bool = True) -> tuple[dict, dict, dict]:
+    """Plans for one symbol. Replay passes pre-built ``frames`` (reused across steps) and an explicit analysis
+    time ``T`` (only candles closed at or before T are used: analysis.align), with e["quote"] set as of T."""
+    frames = frames if frames is not None else {tf: snapshot_frame(snap, e["broker_symbol"], tf) for tf in analysis.ALL_TFS}
+    res, P = analysis.run_symbol(e["canonical"], frames, cfg, quote=e.get("quote"), point=(e.get("spec") or {}).get("point"),
+                                 T=T, hash_result=hash_result)
     if res.get("status") != "OK":
         o = {"canonical": e["canonical"], "status": res.get("status"), "reason": res.get("reason"), "plans": [],
              "decision": "NO TRADE"}

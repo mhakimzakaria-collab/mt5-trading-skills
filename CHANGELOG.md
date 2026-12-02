@@ -2,6 +2,66 @@
 
 All notable changes to MT5 AI Scalping Intelligence (MASI). Versions follow [PEP 440](https://peps.python.org/pep-0440/). The release tag is `v0.4.0-alpha`.
 
+## [Unreleased] – Phase 4.1 opportunity calibration (branch `feature/phase-4.1-opportunity-calibration`)
+
+No release tag. Profile A (the v0.4.0-alpha behaviour) is reproducible only from the tag
+(`scripts/baseline_compare.py`). A1, the new default, is **not** identical to A; the differences below are intentional.
+
+### Fixed (verified issues from the Phase 4.1 assessment)
+- **Second-touch reset.** v0.4.0 recomputed confirmation from the latest tap, so a re-tap erased an earlier
+  confirmation, and `CONFIRMED_PRICE_DEPARTED` was terminal. Setups are now persistent
+  (`engines/setups.py`):
+  - the confirmation survives departure and the second touch;
+  - departure is a flag, and the confirmed second-touch pullback needs no new BOS.
+- **Lifecycle bookkeeping.**
+  - Distinct touches use a re-arm rule, so consecutive candles in the zone count as one touch.
+  - The entry range and anchor are frozen at confirmation.
+  - Consumption is reconstructed and there is no duplicate setup after a fill.
+  - A confirming break later rejected revokes the confirmation; contradictory events invalidate the setup;
+    terminal setups are never resurrected.
+  - Setup IDs are stable across replay windows.
+- **One departure rule** (`classify_position`) for the setup walk, confluence and the trade plan. v0.4.0
+  measured departure on a different price and edge than the entry.
+- **SELL spread counted twice.** The SELL target level no longer adds the spread; the spread is paid once on
+  both sides. BUY figures are unchanged.
+- **Costs labelled.** Slippage is set per order type, and commission is CONFIGURED or UNKNOWN (NOT_EVALUATED;
+  never assumed zero).
+- **Execution checks** (`COST_TOO_HIGH_VS_SL`, `NET_RR_BELOW_MINIMUM`, spread spike, quote, trade mode) now
+  block `ENTRY_READY` in Market Intelligence mode too. They were account-only before.
+- **Validity separated.** Technical validity, execution feasibility and account eligibility are reported
+  separately on every plan.
+- **Expiry.** A higher-timeframe zone is not born expired; explicit tapped and confirmed windows replace the
+  M15-bar counts.
+
+### Added
+- **Risk policy:**
+  - `RISK_WOULD_BREACH_FLOOR` rejects a trade whose estimated loss would reach the active floor;
+  - `EQUITY_NEAR_FLOOR` is an advisory warning;
+  - a 1% research scenario (`--risk-scenario low`, `research_scenarios_reduced`).
+- **Entry types:** `SND_CONFIRMED_PULLBACK` (primary), and `SND_FRESH_FIRST_TOUCH` and `BREAKOUT_RETEST`
+  (experimental, off by default).
+- **Profiles:** A1 (default), B and C (experimental), selected with `--profile` / `--entry-types`.
+- **Synthetic M1 candles** (`SEED:CUT:m1`).
+- **Optional target policy:** `FIRST_MEANINGFUL` (default `NEAREST` unchanged).
+- **Diagnostics:** 12 opportunity classes, the primary and all overlapping reasons, failed vs not-evaluated
+  checks, a flat candidate record, a per-symbol explanation, and a run funnel.
+- **Offline research framework** (`scalpkit.research`, `masi replay` / `masi ablate`): chronological replay,
+  simulated fills, intrabar-ambiguity policies, cost scenarios, metrics by instrument / timeframe / session /
+  regime / profile / entry type, 60/20/20 splits with a holdout lock, a seeded random-entry benchmark, block
+  bootstrap, rejection attribution, single-factor ablation, checkpoint/resume and parallel workers.
+- **Scripts:** `scripts/baseline_compare.py` (A vs A1) and `scripts/benchmark_replay.py`.
+- **Docs:** setup lifecycle (state diagram), entry types, trading profiles, execution costs, replay and
+  ablation, benchmarks, the Phase 4.1 assessment and implementation reports.
+
+### Changed tests (documented)
+- `test_departed_is_no_trade` now expects AWAITING_PULLBACK / WAIT. The old expectation encoded the verified
+  terminal-departure bug; the "never actionable while departed" guarantee is kept.
+- `test_single_entry_per_symbol` now runs in ACCOUNT_AWARE mode, where behaviour is unchanged. A new test
+  covers the Market Intelligence behaviour (flag instead of reject).
+- The demo / synthetic default pin moved from (2, 2094) to (2, 2468). Under A1 the old pin is an
+  AWAITING_PULLBACK setup blocked by `COST_TOO_HIGH_VS_SL`, which now binds in Market Intelligence mode.
+- 87 new tests (233 → 320). `tests/test_safety.py` and `tests/test_standalone.py` are unchanged.
+
 ## [0.4.0a0] – 2026-12-01 (release `v0.4.0-alpha`, pre-release)
 
 ### Standalone package and financial follow-up

@@ -5,6 +5,7 @@
 > ⚠️ **Experimental trading research software.**
 > - The framework is **read-only**. **Automated order execution is not supported.** MASI never places, modifies or closes orders.
 > - **Current Setup Scores are not win probabilities.** **Trading profitability has not been established.**
+> - **Phase 4.1** (opportunity calibration, on the `feature/phase-4.1-opportunity-calibration` branch, unreleased) adds a persistent setup lifecycle, entry types, trading profiles, diagnostics and an offline replay framework. **No profile or threshold has been calibrated on historical data yet.**
 > - Historical Asset Behaviour Profiling is **planned for Phase 5**. Claude skill slash commands are **not yet available**; today MASI is used through its command line.
 > - Read the [trading risk disclaimer](#trading-risk-disclaimer).
 
@@ -32,7 +33,10 @@
 - Structural take profit selection (TP1/TP2, optional higher-timeframe TP3; never fabricated)
 - Risk and margin assessment (broker tick values; broker calculator authoritative when available)
 - Current Setup Score (provisional, 0–100, not a probability)
-- Setup lifecycle management (POTENTIAL → … → ENTRY_READY / REJECTED / EXPIRED / INVALIDATED)
+- Persistent setup lifecycle (Phase 4.1): POTENTIAL → TAPPED → CONFIRMED → AWAITING_PULLBACK ⇄ ENTRY_CANDIDATE → ENTRY_READY / CONSUMED / EXPIRED / INVALIDATED. Stable setup IDs, distinct-touch counting, and a confirmation that survives the second-touch pullback
+- Entry types (confirmed second-touch pullback = primary; fresh first touch and breakout-retest = experimental) and trading profiles (A1 default; B and C experimental)
+- Opportunity diagnostics: 12 opportunity classes, primary and all overlapping reasons, failed vs not-evaluated checks, a per-symbol "why", and a run funnel
+- Offline research framework: chronological replay, simulated fills with intrabar-ambiguity policies, cost scenarios, 60/20/20 splits with a holdout lock, a seeded random-entry benchmark, block bootstrap, and single-factor ablation
 - Interactive HTML and SVG charts (layer toggles, hover details)
 - Market Intelligence Mode and Account-Aware Mode
 - Offline synthetic demonstration (no MT5, no broker data)
@@ -46,6 +50,7 @@
 | 2. Supply & demand engine | ✅ complete | zones, lifecycle, reaction events, gap handling |
 | 3. S/R, market structure, volatility | ✅ complete | levels, BOS/CHoCH, sweeps, regimes, spread, zone groups, confluence |
 | 4. Entry, exit, risk, setup scoring | ✅ complete | trade plans, eligibility, kill switches, lifecycle, Current Setup Score |
+| 4.1 Opportunity calibration | 🧪 implemented on the feature branch (unreleased) | persistent setup lifecycle, cost-convention fixes, diagnostics, profiles / entry types, offline replay and ablation. Historical calibration **not done** |
 | Standalone package | ✅ complete | no private dependencies; packaged configuration; wheel/sdist; provider layer; cloud/Linux ready |
 | 5. Asset behaviour profiling | 🔜 planned | historical replay statistics and an Asset Behaviour Score |
 | 6. Claude Code skills | 🔜 planned | `/mt5-scan`, `/mt5-scalp`, `/mt5-snd`, `/mt5-snr` (**not available yet**) |
@@ -149,7 +154,7 @@ Thresholds are **ATR multiples or ratios**, never fixed price distances. Scaling
 
 **Trade plans.**
 - **Confluence**: seven evidence families on non-destructive zone groups, each counted once. A zone alone is never a trade.
-- **Entry**: requires a tap plus an M5 close-confirmed break. Inside the range or ≤ 0.25 ATR beyond it → MARKET; ≤ 1 ATR → LIMIT at the range edge; beyond → `CONFIRMED_PRICE_DEPARTED` (not chased).
+- **Entry** (A1): a distinct first touch, then an M5 close-confirmed break. The confirmation persists for the setup ([lifecycle](docs/snd-setup-lifecycle.md)). Inside the frozen entry range or ≤ 0.25 ATR beyond it → MARKET; ≤ 1 ATR → LIMIT at the range edge; beyond → AWAITING_PULLBACK (not chased; the second-touch pullback needs no new BOS).
 - **Stop**: structural anchor ∓ max(0.15 ATR, 2 × spread), tick-rounded away from the entry. It is only ever widened (broker minimum stop), never tightened.
 - **Targets**: opposing zones, levels and swings beyond both the entry and the current price.
 
@@ -158,15 +163,17 @@ Thresholds are **ATR multiples or ratios**, never fixed price distances. Scaling
 | Policy (`risk.example.yaml`) | Default |
 |---|---|
 | Reference balance · leverage · lot | USD 100 · 1:500 · fixed 0.01 |
-| Risk cap per trade | **2%**. Research scenarios 3% / 5% only via `--risk-scenario moderate|wide`; never raised automatically |
+| Risk cap per trade | **2%**. Research scenarios 1% / 3% / 5% only via `--risk-scenario low|moderate|wide`; never raised automatically |
 | Positions | single entry, max one open position, **no martingale, grid or layering** |
 | Kill switches | USD 50 realized-balance hard stop until the high-water mark first reaches USD 300; then a **persistent** 25% trailing drawdown from the HWM (also below 300). Deposits and withdrawals are excluded (manual cash-flow ledger) |
-| Costs | spread reference (session/hour median vs live), slippage assumption, commission **unknown unless configured** |
+| Costs | spread paid once on both sides (BUY at ask, SELL at bid; [convention](docs/execution-costs.md)); slippage ESTIMATED per order type; commission **UNKNOWN unless configured** (never assumed zero) |
+| Floors | a trade whose estimated loss would take the performance balance to the active floor is rejected; `EQUITY_NEAR_FLOOR` is advisory |
 | Money | risk and margin from the **MT5 broker calculator when available (authoritative)**, else a labelled conservative estimate; money that counts against limits is rounded up, rewards down |
 
 - **Market Intelligence Mode** shows technical plans for every instrument and lists account limitations.
 - **Account-Aware Mode** uses the real balance, equity and free margin (read-only) and reports `ELIGIBLE` / `REJECTED` with explicit reasons.
 - Only `ENTRY_READY` plans carry BUY/SELL, and hard rejections always override the score.
+- Execution checks (cost share, net RR, spread spike, quote, trade mode) bind in **both** modes (Phase 4.1).
 
 ## Installation
 
@@ -220,7 +227,9 @@ masi scalp --mode account         # live Account-Aware eligibility
 | `symbols [--search TEXT]` | list broker symbols | yes |
 | `snd [--symbols ...] [--tf ...] [--snapshot latest\|ID] [--chart]` | supply & demand zones | yes, or a saved snapshot |
 | `analyze [--symbols ...] [--snapshot ...] [--chart]` | multi-timeframe analysis (zones, levels, structure, regimes, confluence) | yes, or a saved snapshot |
-| `scalp [--symbols ...] [--mode intelligence\|account] [--risk-scenario default\|moderate\|wide] [--snapshot ...] [--chart] [--json]` | trade plans with risk and eligibility | yes, or a saved snapshot |
+| `scalp [--symbols ...] [--mode intelligence\|account] [--risk-scenario default\|low\|moderate\|wide] [--profile A1\|B\|C] [--entry-types ...] [--snapshot ...] [--chart] [--json]` | trade plans with risk, eligibility and diagnostics | yes, or a saved snapshot |
+| `replay [--config FILE] [--provider synthetic\|snapshot\|csv] [--source ...] [--workers N] [--out DIR]` | offline chronological replay, simulated fills, metrics ([docs](docs/replay-and-ablation.md)) | no (offline only) |
+| `ablate [--config FILE] [--factors ...] [--compare]` | single-factor ablation, or a profile / entry-type comparison | no (offline only) |
 
 `snd`, `analyze` and `scalp` also accept `--provider mt5|snapshot|csv|synthetic`, `--source …` and `--asof EPOCH`, so they run fully offline with non-MT5 providers.
 
@@ -230,12 +239,17 @@ Exit codes: `0` ok, `1` unexpected error, `2` configuration error, `3` MT5 unava
 
 `masi demo` generates deterministic **synthetic** candles for a fictitious symbol `SYNTH` and runs the full pipeline without MT5. **It is not market data and not a live opportunity.**
 ```text
-SYNTH   (SYNTH)  bid 2016.02 ask 2016.14 spread 12 pts | MTF MIXED_OR_RANGING | spread NORMAL | DECISION: BUY
-    BUY      ENTRY_READY   DEMAND CSS 79.93 | entry LIMIT 2013.02 [2012.38-2013.02] SL 2012.08 (0.483 ATR)
-             TP1 2017.3 (RR 4.553/~3.424) TP2 2020.52 (RR 7.979/~6.153) TP3 2027.62 (RR 15.532/~12.169)
-             risk $0.94 (+est. cost $0.24) vs cap $2.0 | margin $4.03 | technical VALID
-             eligibility NOT_EVALUATED (Market Intelligence mode) | issues: COST_TOO_HIGH_VS_SL
+SYNTH   (SYNTH)  bid 2013.52 ask 2013.64 spread 12 pts | MTF CONFLICTING | spread NORMAL | DECISION: BUY
+    why: best candidate ST2-D-66e9ffd9c1c2 is TECHNICALLY_VALID_ACCOUNT_INELIGIBLE: RISK_ABOVE_CAP
+    BUY      ENTRY_READY        TECHNICALLY_VALID_ACCOUNT_INELIGIBLE   SND_CONFIRMED_PULLBACK ST2-D-66e9ffd9c1c2
+             DEMAND CSS 54.81 | entry LIMIT 2011.63 [2011.07-2011.63] SL 2009.43 (1.15 ATR)
+             TP1 2015.69 (RR 1.845/~1.566) TP2 2017.27 (RR 2.564/~2.213) TP3 2020.52 (RR 4.041/~3.545)
+             risk $2.2 (+est. cost $0.24) vs cap $2.0 | technical VALID | issues: RISK_ABOVE_CAP
+    WAIT     POTENTIAL          AWAITING_FIRST_TOUCH                   SND_CONFIRMED_PULLBACK G-D-f5f928d3a5
+    NO TRADE CONSUMED           CONSUMED                               SND_CONFIRMED_PULLBACK ST2-S-cffeb886601e
 ```
+The plan is technically valid and executable, but its USD 2.20 risk exceeds the 2% cap of the USD 100
+reference balance. Market Intelligence mode shows it with that limitation; Account-Aware mode would reject it.
 `CSS` is the provisional Current Setup Score. `RR a/~b` means gross / estimated net risk-to-reward. The demo also writes SVG and interactive HTML charts (`SYNTHETIC_*`).
 
 ## Testing
@@ -248,7 +262,8 @@ The offline suite uses a fake MT5 module and synthetic candles; it needs no term
 - candle-by-candle replay and prefix invariance for every engine and for trade plans;
 - multi-timeframe look-ahead and price-scaling invariance;
 - entry/stop/target arithmetic, money and margin, kill switches, lifecycle transitions, hard-rejection precedence;
-- packaged configuration and the CLI.
+- packaged configuration and the CLI;
+- Phase 4.1: BUY/SELL second-touch lifecycle regressions, mirrored execution costs, diagnostics, profile and entry-type isolation, replay determinism, prefix invariance, intrabar ambiguity, and optimisation equivalence (parallel workers, checkpoint resume, frame reuse).
 
 CI runs the suite on Windows and Linux, and also builds the package, installs the wheel into a clean environment and runs the demo ([workflow](.github/workflows/tests.yml)).
 
@@ -260,8 +275,9 @@ src/scalpkit/
   providers/   market-data providers (mt5, snapshot, csv, synthetic, remote placeholder)
   adapter/     read-only proxy, symbols, specs, broker clock, candles, snapshot
   core/        configuration, hashing, gap classification, ATR
-  engines/     supply & demand, swings, structure, S/R, volatility, zone groups, confluence, orchestration
-  decision/    trade plans, setup lifecycle, Current Setup Score, account state & kill switches
+  engines/     supply & demand, swings, structure, S/R, volatility, zone groups, persistent setups, confluence, orchestration
+  decision/    trade plans, setup lifecycle, diagnostics, Current Setup Score, account state & kill switches
+  research/    offline replay, simulated fills, metrics, splits / holdout lock, benchmark, bootstrap, ablation
   report/      text reports, SVG and interactive HTML charts
   data/config/ packaged default configuration (*.example.yaml)
   demo.py      offline synthetic demonstration
@@ -283,7 +299,8 @@ docs/          architecture, CLI reference, phase reports, handover, publication
 - **Session features are limited** to the verified UTC range of the broker clock, and the DST calendar may remain unverified.
 - **History depth:** the live window is about 500 candles per timeframe, and there is no holiday calendar (closures are classified by duration; candles are never filled).
 - **Positions are declared manually:** open positions are set in config, because position and deal queries are deliberately blocked.
-- **Entry-ready setups are rare by design**, so live runs often report WAIT or NO TRADE.
+- **Entry-ready setups are rare by design**, so live runs often report WAIT or NO TRADE. Each symbol's diagnostics now say why.
+- **Profiles B and C, and entry types 1 and 3, are experimental hypotheses.** Results on synthetic data exercise the machinery only.
 
 ## Read-only safety guarantees
 - **Allow-list proxy.** Every MetaTrader5 call goes through it. Only data reads and the pure calculators `order_calc_margin` / `order_calc_profit` are reachable. `order_send`, `order_check`, `positions_*`, `orders_*`, `history_*` and `login` are denied, which tests enforce.
@@ -293,6 +310,6 @@ docs/          architecture, CLI reference, phase reports, handover, publication
 MASI is research and educational software. It is **not financial advice** and makes **no claim** of profitability, accuracy or future performance. Scores rank technical conditions and are **not probabilities**. Trading leveraged products such as CFDs, FX, metals, indices and energy carries a high risk of losing money. Every trading decision, and its consequences, is yours alone. Use a demo account first.
 
 ## Project documents
-[LICENSE](LICENSE) · [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) · [CHANGELOG](CHANGELOG.md) · [SECURITY](SECURITY.md) · [CONTRIBUTING](CONTRIBUTING.md) · [AGENTS](AGENTS.md) · [CLAUDE](CLAUDE.md) · [Future deployment](docs/FUTURE_DEPLOYMENT.md) · [Architecture](docs/architecture.md) · [CLI](docs/cli.md) · [Phase reports](docs/phase-reports/) · [Handover](docs/HANDOVER.md)
+[LICENSE](LICENSE) · [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) · [CHANGELOG](CHANGELOG.md) · [SECURITY](SECURITY.md) · [CONTRIBUTING](CONTRIBUTING.md) · [AGENTS](AGENTS.md) · [CLAUDE](CLAUDE.md) · [Future deployment](docs/FUTURE_DEPLOYMENT.md) · [Architecture](docs/architecture.md) · [CLI](docs/cli.md) · [Setup lifecycle](docs/snd-setup-lifecycle.md) · [Entry types](docs/entry-types.md) · [Profiles](docs/trading-profiles.md) · [Execution costs](docs/execution-costs.md) · [Replay & ablation](docs/replay-and-ablation.md) · [Benchmarks](docs/benchmarks.md) · [Phase reports](docs/phase-reports/) · [Handover](docs/HANDOVER.md)
 
 MetaTrader is a trademark of MetaQuotes Ltd. MASI is independent and not affiliated with MetaQuotes or any broker.

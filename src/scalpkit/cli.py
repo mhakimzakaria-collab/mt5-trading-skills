@@ -8,6 +8,8 @@
   python -m scalpkit scalp   [--symbols ...] [--mode intelligence|account] [--risk-scenario default|low|moderate|wide] [--chart]
                              [--profile A1|B|C] [--entry-types SND_CONFIRMED_PULLBACK,BREAKOUT_RETEST,...]
   python -m scalpkit demo    [--out DIR]          (offline synthetic demonstration)
+  python -m scalpkit replay  [--config research.json] [--provider synthetic|snapshot|csv --source ...] [--workers N]
+  python -m scalpkit ablate  [--config research.json] [--factors a,b] [--compare]   (offline research)
   python -m scalpkit init-config [--dir DIR] [--force]
   (snd / analyze / scalp accept --provider mt5|snapshot|csv|synthetic [--source ...] [--asof EPOCH])
   python -m scalpkit verify-snapshot <run_id | path>
@@ -218,6 +220,72 @@ def cmd_verify(a, cfg) -> int:
     return 0 if r["match"] else 1
 
 
+def _research_cfg(a):
+    from .research import config as rconfig
+
+    rc = rconfig.load(a.config)
+    for k in ("provider", "source", "profile", "workers"):
+        v = getattr(a, k, None)
+        if v is not None:
+            rc[k] = v
+    if getattr(a, "entry_types", None):
+        rc["entry_types"] = _entry_types(a)
+    if getattr(a, "symbols", None):
+        rc["symbols"] = [x.strip() for x in a.symbols.split(",")]
+    if rc["provider"] == "mt5":
+        raise ValueError("research replay is offline only: use --provider snapshot|csv|synthetic")
+    return rc
+
+
+def _research_out(a, cfg, rc, kind):
+    from .core.config import resolve_path
+    from .research import config as rconfig
+
+    if a.out:
+        return Path(a.out)
+    return resolve_path(cfg["engine"]["output"]["runs_dir"]) / "research" / f"{kind}-{rconfig.config_hash(rc)[:12]}"
+
+
+def cmd_replay(a, cfg) -> int:
+    from .research import evaluate, replay
+
+    rc = _research_cfg(a)
+    out = _research_out(a, cfg, rc, "replay")
+    rep = replay.run(rc, out, progress=lambda k, n: print(f"  step {k}/{n}", file=sys.stderr))
+    r = evaluate.report(rep, out)
+    (out / "report.json").write_text(json.dumps(r, indent=1, default=str), encoding="utf-8")
+    if a.json:
+        print(json.dumps({k: v for k, v in r.items() if k != "trades"}, indent=1, default=str))
+    else:
+        print(f"MASI replay | profile {r['profile']} | steps {r['steps']} | signals {r['signals']} | {r['holdout']}")
+        print(r["disclaimer"])
+        att = r["attribution"]
+        print("classes: " + ", ".join(f"{k} {v}" for k, v in att["by_class"].items()))
+        print("sole blockers: " + (", ".join(f"{k} {v}" for k, v in att["sole_blocker"].items()) or "none"))
+        for name, sc in r["scenarios"].items():
+            m = sc["overall_excluding_holdout"]
+            print(f"[{name}] filled {m['filled']}/{m['signals']} | win rate {m['win_rate']} | expectancy R "
+                  f"{m['expectancy_r']} | PF {m['profit_factor']} | max DD R {m['max_drawdown_r']} | {sc['commission']}"
+                  + (f" | {m['sample_warning']}" if m["sample_warning"] else ""))
+        print(f"Report: {out / 'report.json'}")
+    return 0
+
+
+def cmd_ablate(a, cfg) -> int:
+    from .research import ablation
+
+    rc = _research_cfg(a)
+    out = _research_out(a, cfg, rc, "compare" if a.compare else "ablate")
+    out.mkdir(parents=True, exist_ok=True)
+    if a.compare:
+        r = ablation.compare(rc)
+    else:
+        r = ablation.ablate(rc, [x.strip() for x in a.factors.split(",")] if a.factors else None)
+    (out / "ablation.json").write_text(json.dumps(r, indent=1, default=str), encoding="utf-8")
+    print(json.dumps(r, indent=1, default=str) if a.json else f"written {out / 'ablation.json'}")
+    return 0
+
+
 def cmd_safety(a, cfg) -> int:
     from .adapter.mt5_readonly import ALLOWED, CALC_ONLY, EXPLICITLY_DENIED
 
@@ -232,6 +300,17 @@ def _provider_args(p):
     p.add_argument("--source", default=None,
                    help="snapshot: run_id|latest|path; csv: directory; synthetic: SEED[:CUT]")
     p.add_argument("--asof", type=int, default=None, help="csv provider: only candles closed at this raw epoch time")
+
+
+def _research_args(p):
+    p.add_argument("--config", default=None, help="research config JSON (defaults: scalpkit.research.config.DEFAULTS)")
+    p.add_argument("--provider", choices=["snapshot", "csv", "synthetic"], default=None)
+    p.add_argument("--source", default=None)
+    p.add_argument("--symbols", default=None)
+    p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--out", default=None, help="output / checkpoint directory (default runs/research/...)")
+    p.add_argument("--json", action="store_true")
+    _profile_args(p)
 
 
 def _profile_args(p):
@@ -278,6 +357,12 @@ def main(argv=None) -> int:
     p.add_argument("--snapshot", default=None, help="'latest' or a run_id; default: take a fresh live snapshot")
     p.add_argument("--chart", action="store_true")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("replay", help="offline chronological replay + simulated fills + metrics (research)")
+    _research_args(p)
+    p = sub.add_parser("ablate", help="offline single-factor ablation or --compare profiles / entry types")
+    _research_args(p)
+    p.add_argument("--factors", default=None, help="comma-separated factor names (default: all)")
+    p.add_argument("--compare", action="store_true", help="compare profiles A1/B/C and entry types 1/2/3 instead")
     p = sub.add_parser("init-config", help="copy the packaged default configuration into ./config")
     p.add_argument("--dir", default=None)
     p.add_argument("--force", action="store_true")
@@ -297,8 +382,8 @@ def main(argv=None) -> int:
     try:
         cfg = load_config(a.config_dir)
         return {"market": cmd_market, "clock": cmd_clock, "symbols": cmd_symbols,
-                "verify-snapshot": cmd_verify, "snd": cmd_snd, "analyze": cmd_analyze, "scalp": cmd_scalp, "demo": cmd_demo, "init-config": cmd_init_config, "safety": cmd_safety}[a.cmd](a, cfg)
-    except (ConfigError, ProviderError, ProfileError) as e:
+                "verify-snapshot": cmd_verify, "snd": cmd_snd, "analyze": cmd_analyze, "scalp": cmd_scalp, "demo": cmd_demo, "replay": cmd_replay, "ablate": cmd_ablate, "init-config": cmd_init_config, "safety": cmd_safety}[a.cmd](a, cfg)
+    except (ConfigError, ProviderError, ProfileError, ValueError) as e:
         print(f"Config error: {e}", file=sys.stderr)
         return 2
     except MT5ConnectionError as e:

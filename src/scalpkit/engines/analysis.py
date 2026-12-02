@@ -139,7 +139,7 @@ def _opportunities(setups_: list, S: dict, struct: dict, regimes: dict, levels: 
 
 
 def run_symbol(canonical: str, frames: dict[str, pd.DataFrame], cfg: dict, quote: dict | None = None,
-               point: float | None = None, T: int | None = None) -> dict:
+               point: float | None = None, T: int | None = None, hash_result: bool = True) -> dict:
     eng = cfg["engine"]
     snd_p, snr_p = eng.get("snd") or {}, eng.get("snr") or {}
     st_p, vol_p, conf_p = eng.get("structure") or {}, eng.get("volatility") or {}, eng.get("confluence") or {}
@@ -217,5 +217,6 @@ def run_symbol(canonical: str, frames: dict[str, pd.DataFrame], cfg: dict, quote
         "scores_note": "Asset Behaviour Score (Phase 5) and Current Setup Score (Phase 4) are separate and not "
                        "computed here; confluence_score is one technical input, not a probability.",
     }
-    res["result_hash"] = canonical_hash({k: v for k, v in res.items()})
+    # replay (research) skips this hash: it is pure overhead there and changes no other field
+    res["result_hash"] = canonical_hash({k: v for k, v in res.items()}) if hash_result else None
     return res, P
