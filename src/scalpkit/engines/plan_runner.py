@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from ..core.config import resolve_path
+from ..core import profiles
 from ..core.hashing import canonical_hash
 from ..decision import account as account_mod
 from ..decision.plan import build_plan
@@ -28,9 +29,10 @@ def apply_scenario(cfg: dict, scenario: str) -> dict:
         r["active_risk_cap_pct"] = float(r["risk_cap_pct"])
         r["active_scenario"] = "default"
     else:
-        if scenario not in (r.get("research_scenarios") or {}):
-            raise ValueError(f"unknown risk scenario {scenario!r}; available: default, {', '.join(r.get('research_scenarios') or {})}")
-        r["active_risk_cap_pct"] = float(r["research_scenarios"][scenario])
+        scen = {**(r.get("research_scenarios_reduced") or {}), **(r.get("research_scenarios") or {})}
+        if scenario not in scen:
+            raise ValueError(f"unknown risk scenario {scenario!r}; available: default, {', '.join(scen)}")
+        r["active_risk_cap_pct"] = float(scen[scenario])
         r["active_scenario"] = f"{scenario} (RESEARCH SCENARIO)"
     return cfg
 
@@ -50,18 +52,34 @@ def account_context(snap: dict, cfg: dict, mode: str, persist: bool) -> dict:
 
 
 def single_entry(plans: list[dict]) -> None:
-    """At most one ENTRY_READY plan per symbol (single-entry rule): keep the highest Current Setup Score."""
+    """At most one ENTRY_READY plan per symbol (single-entry rule): keep the highest Current Setup Score.
+
+    ACCOUNT_AWARE: the others are REJECTED (NO TRADE). MARKET_INTELLIGENCE (Phase 4.1): the single-entry rule
+    is an account restriction, so it never erases a technically valid opportunity: the others keep their
+    technical state and are flagged SINGLE_ENTRY_SUPERSEDED (account limitation); the symbol decision still
+    names only the top-ranked plan."""
     ready = [p for p in plans if p.get("lifecycle_state") == "ENTRY_READY"]
     if len(ready) <= 1:
         return
-    ready.sort(key=lambda p: (-p["score"]["total"], p["group_id"]))
+    ready.sort(key=lambda p: (-p["score"]["total"], str(p.get("setup_id") or p["group_id"])))
     for p in ready[1:]:
-        p["lifecycle_path"].append({"state": "REJECTED", "time_raw": p["lifecycle_path"][-1]["time_raw"],
-                                    "reason": f"single-entry rule: superseded by {ready[0]['group_id']}", "evidence": {}})
-        p["lifecycle_state"], p["direction"] = "REJECTED", "NO TRADE"
-        p.setdefault("account_rejections" if p["mode"] == "ACCOUNT_AWARE" else "account_limitations", []).append("SINGLE_ENTRY_SUPERSEDED")
         if p["mode"] == "ACCOUNT_AWARE":
+            p["lifecycle_path"].append({"state": "REJECTED", "time_raw": p["lifecycle_path"][-1]["time_raw"],
+                                        "reason": f"single-entry rule: superseded by {ready[0].get('setup_id') or ready[0]['group_id']}",
+                                        "evidence": {}})
+            p["lifecycle_state"], p["direction"] = "REJECTED", "NO TRADE"
+            p.setdefault("account_rejections", []).append("SINGLE_ENTRY_SUPERSEDED")
             p["trade_eligibility"] = "REJECTED"
+        else:
+            p.setdefault("account_limitations", []).append("SINGLE_ENTRY_SUPERSEDED")
+            p["single_entry_superseded_by"] = ready[0].get("setup_id") or ready[0]["group_id"]
+        p["account_eligibility"] = "INELIGIBLE"
+        for c in p.get("checks", []):
+            if c["filter"] == "SINGLE_ENTRY_SUPERSEDED":
+                c["status"] = "FAIL"
+        if not any(c["filter"] == "SINGLE_ENTRY_SUPERSEDED" for c in p.get("checks", [])):
+            p.setdefault("checks", []).append({"filter": "SINGLE_ENTRY_SUPERSEDED", "category": "account", "status": "FAIL",
+                                               "value": ready[0].get("setup_id") or ready[0]["group_id"], "threshold": 1})
 
 
 def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None) -> tuple[dict, dict, dict]:
@@ -70,14 +88,15 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
     if res.get("status") != "OK":
         return res, P, {"canonical": e["canonical"], "status": res.get("status"), "plans": []}
     plans = []
-    for s in res["setups"]:
+    for s in res.get("opportunities", res["setups"]):
         p = build_plan(s, res, P, e, cfg, mode, acct, calc)
         if p:
             plans.append(p)
     single_entry(plans)
-    order = {"ENTRY_READY": 0, "RISK_VALIDATED": 1, "CONFIRMED": 2, "TAPPED": 3, "POTENTIAL": 4,
-             "REJECTED": 5, "CONFIRMED_PRICE_DEPARTED": 6, "EXPIRED": 7, "INVALIDATED": 8}
-    plans.sort(key=lambda p: (order.get(p.get("lifecycle_state"), 9), -(p.get("score") or {}).get("total", 0)))
+    order = {"ENTRY_READY": 0, "RISK_VALIDATED": 1, "ENTRY_CANDIDATE": 2, "CONFIRMED": 3, "AWAITING_PULLBACK": 4,
+             "TAPPED": 5, "POTENTIAL": 6, "REJECTED": 7, "CONSUMED": 8, "EXPIRED": 9, "INVALIDATED": 10}
+    plans.sort(key=lambda p: (order.get(p.get("lifecycle_state"), 9), -(p.get("score") or {}).get("total", 0),
+                              str(p.get("setup_id") or p.get("group_id"))))
     q = e.get("quote") or {}
     dg = (e.get("spec") or {}).get("digits")
     rnd = (lambda v: round(v, dg) if (v is not None and dg is not None) else v)
@@ -90,6 +109,7 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
         "data_quality": {"availability": e["availability"], "unavailable_reasons": e["unavailable_reasons"],
                          "prelim_eligibility_flags": e.get("prelim_eligibility_flags", []), "timeframes": res["data_quality"]},
         "plans": plans,
+        "profile": res.get("profile"), "entry_types": res.get("entry_types"),
         "decision": next((p["direction"] for p in plans if p["lifecycle_state"] == "ENTRY_READY"),
                          "WAIT" if any(p["direction"] == "WAIT" for p in plans) else "NO TRADE"),
     }
@@ -99,14 +119,17 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
 
 def run(snap: dict, cfg: dict, mode: str = "MARKET_INTELLIGENCE", scenario: str | None = None,
         only: list[str] | None = None, out_dir: Path | None = None, charts: bool = False, calc=None,
-        persist_account: bool = False) -> dict:
+        persist_account: bool = False, profile: str | None = None, entry_types: list[str] | None = None) -> dict:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    cfg = profiles.resolve(cfg, profile, entry_types)
     cfg = apply_scenario(cfg, scenario)
     acct = account_context(snap, cfg, mode, persist_account)
     want = {o.upper() for o in only} if only else None
     summary = {"run_id": snap["run_id"], "snapshot_hash": snap["snapshot_hash"], "mode": mode,
-               "risk_scenario": cfg["risk"]["active_scenario"], "risk_cap_pct": cfg["risk"]["active_risk_cap_pct"],
+               "risk_scenario": cfg["risk"]["active_scenario"],
+               "profile": cfg["engine"]["profile"], "entry_types": cfg["engine"]["entry_types"],
+               "profile_experimental": cfg["engine"]["profile_experimental"], "risk_cap_pct": cfg["risk"]["active_risk_cap_pct"],
                "account": {k: acct[k] for k in ("balance_source", "performance_balance", "hwm_performance_balance",
                                                 "threshold_reached", "active_floor", "floor_rule", "halted", "equity_near_floor")}
                if mode == "ACCOUNT_AWARE" else {"balance_source": "CONFIG (reference only)", "reference_balance": acct["realized_balance"]},

@@ -89,7 +89,7 @@ def synthetic_snapshot(seed: int, cut: int | None = None) -> dict:
             "candles": {"SYNTH": candles}}
 
 
-PINNED = (2, 2094)  # found once by a deterministic replay search over synthetic seeds; reproducible
+PINNED = (2, 2468)  # Phase 4.1 re-pin (was (2, 2094) in v0.4.0, see CHANGELOG); deterministic search; reproducible
 
 
 def run_demo(cfg: dict, out: str | None = None, seeds=range(1, 60)) -> Path:

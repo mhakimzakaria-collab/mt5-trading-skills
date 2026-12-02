@@ -5,7 +5,7 @@
   python -m scalpkit symbols [--search XAU]
   python -m scalpkit snd     [--symbols XAUUSD,EURUSD] [--tf H1,M15] [--snapshot latest|<run_id>] [--chart] [--json]
   python -m scalpkit analyze [--symbols ...] [--snapshot latest|<run_id>] [--chart] [--json]
-  python -m scalpkit scalp   [--symbols ...] [--mode intelligence|account] [--risk-scenario default|moderate|wide] [--chart]
+  python -m scalpkit scalp   [--symbols ...] [--mode intelligence|account] [--risk-scenario default|low|moderate|wide] [--chart]
   python -m scalpkit demo    [--out DIR]          (offline synthetic demonstration)
   python -m scalpkit init-config [--dir DIR] [--force]
   (snd / analyze / scalp accept --provider mt5|snapshot|csv|synthetic [--source ...] [--asof EPOCH])
@@ -255,7 +255,7 @@ def main(argv=None) -> int:
     _provider_args(p)
     p.add_argument("--symbols", default=None)
     p.add_argument("--mode", choices=["intelligence", "account"], default="intelligence")
-    p.add_argument("--risk-scenario", default="default", help="default (2%%) or a research scenario: moderate, wide")
+    p.add_argument("--risk-scenario", default="default", help="default (2%%) or a research scenario: low (1%%), moderate (3%%), wide (5%%)")
     p.add_argument("--snapshot", default=None, help="'latest' or a run_id; default: take a fresh live snapshot")
     p.add_argument("--chart", action="store_true")
     p.add_argument("--json", action="store_true")
