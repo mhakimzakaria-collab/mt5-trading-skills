@@ -232,6 +232,10 @@ def _research_cfg(a):
         rc["entry_types"] = _entry_types(a)
     if getattr(a, "symbols", None):
         rc["symbols"] = [x.strip() for x in a.symbols.split(",")]
+    lb = getattr(a, "lookback", None)
+    if lb is not None:
+        rc["lookback"] = lb if lb in ("live", "full") else {"bars": {k.strip(): int(v) for k, v in
+                                                                     (x.split("=") for x in lb.split(","))}}
     if rc["provider"] == "mt5":
         raise ValueError("research replay is offline only: use --provider snapshot|csv|synthetic")
     return rc
@@ -258,6 +262,9 @@ def cmd_replay(a, cfg) -> int:
         print(json.dumps({k: v for k, v in r.items() if k != "trades"}, indent=1, default=str))
     else:
         print(f"MASI replay | profile {r['profile']} | steps {r['steps']} | signals {r['signals']} | {r['holdout']}")
+        lbm = (r.get("snapshot") or {}).get("lookback") or {}
+        print(f"lookback: {lbm.get('mode')} | steps with less history than the window: "
+              f"{lbm.get('steps_with_insufficient_history')} {lbm.get('insufficient_by_timeframe') or ''}")
         print(r["disclaimer"])
         att = r["attribution"]
         print("classes: " + ", ".join(f"{k} {v}" for k, v in att["by_class"].items()))
@@ -308,6 +315,9 @@ def _research_args(p):
     p.add_argument("--source", default=None)
     p.add_argument("--symbols", default=None)
     p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--lookback", default=None,
+                   help="candle history per step: live (default; the live provider's windows, engine candles.bars) "
+                        "| full (all history up to T, research) | custom e.g. M5=1000,M15=800")
     p.add_argument("--out", default=None, help="output / checkpoint directory (default runs/research/...)")
     p.add_argument("--json", action="store_true")
     _profile_args(p)

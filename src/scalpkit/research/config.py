@@ -18,6 +18,7 @@ DEFAULTS: dict = {
     "risk_scenario": "default",
     "warmup_bars": 600,               # M5 candles before the first evaluation (indicator / structure history)
     "stride_bars": 3,                 # evaluate every N closed M5 candles (1 = every candle)
+    "lookback": "live",               # live (default: the live provider's candle windows) | full | {"bars": {tf: n}}
     "start_time_raw": None,           # optional evaluation window (raw epoch), after warm-up
     "end_time_raw": None,
     "splits": [0.6, 0.2, 0.2],        # chronological train / validation / holdout by evaluation time
@@ -61,7 +62,7 @@ def load(path: str | Path | None) -> dict:
 def evaluation_hash(cfg: dict) -> str:
     """Hash of everything that changes the per-step evaluation (not fills, benchmark or bootstrap settings)."""
     keys = ("provider", "source", "symbols", "profile", "entry_types", "mode", "risk_scenario", "warmup_bars",
-            "stride_bars", "start_time_raw", "end_time_raw", "engine_overrides")
+            "stride_bars", "start_time_raw", "end_time_raw", "lookback", "engine_overrides")
     return canonical_hash({k: cfg.get(k) for k in keys})
 
 

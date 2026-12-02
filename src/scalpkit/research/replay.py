@@ -95,25 +95,81 @@ def _light(p: dict) -> dict:
 _W: dict = {}
 
 
+MIN_LOOKBACK = {"D1": 30, "H1": 100, "M30": 100, "M15": 100, "M5": 100, "M1": 100}
+
+
+def lookback_bars(rc: dict, cfg: dict) -> dict | None:
+    """Closed candles per timeframe visible at each replay step (M-3).
+
+    "live" (default): the live provider's window, engine candles.bars (the last N CLOSED candles per timeframe,
+    exactly what `masi market` fetches: N + 1 bars minus the forming one). "full": every candle closed at or
+    before T (research mode; per-step cost grows with history). {"bars": {tf: n}} or {tf: n}: custom; a
+    timeframe left out keeps the live count; each count must be at least MIN_LOOKBACK so indicators and zone /
+    structure history are never silently starved."""
+    lb = rc.get("lookback", "live")
+    if lb in (None, "full"):
+        return None
+    live = {tf: int(n) for tf, n in (cfg["engine"].get("candles") or {}).get("bars", {}).items()}
+    if lb == "live":
+        return live
+    if isinstance(lb, dict):
+        custom = lb.get("bars", lb)
+        out = {**live, **{tf: int(n) for tf, n in custom.items()}}
+        low = {tf: n for tf, n in out.items() if n < MIN_LOOKBACK.get(tf, 100)}
+        if low:
+            raise ValueError(f"lookback too short for {low}: minimum {MIN_LOOKBACK} closed candles per timeframe "
+                             "(indicator warm-up, zone and structure history)")
+        return out
+    raise ValueError(f"lookback must be 'live', 'full' or {{'bars': {{tf: n}}}}, not {lb!r}")
+
+
 def _init(snap: dict, rc: dict):
     _W.clear()
     cfg = engine_cfg(rc)
-    _W.update(snap=snap, rc=rc, cfg=cfg, frames={}, rows={})
+    _W.update(snap=snap, rc=rc, cfg=cfg, frames={}, rows={}, closes={}, lookback=lookback_bars(rc, cfg))
     mode = rc.get("mode", "MARKET_INTELLIGENCE")
     _W["acct"] = plan_runner.account_context(snap, cfg, mode, False)
 
 
 def _frames(e):
     b = e["broker_symbol"]
-    if b not in _W["frames"]:                    # reuse: frames built once per symbol, sliced at T by align()
-        _W["frames"][b] = {tf: snapshot_frame(_W["snap"], b, tf) for tf in analysis.ALL_TFS}
+    if b not in _W["frames"]:                    # reuse: frames built once per symbol, sliced at T
+        fr = {}
+        for tf in analysis.ALL_TFS:
+            f = snapshot_frame(_W["snap"], b, tf)
+            if f is not None and not f.empty and "is_closed" in f:
+                f = f[f["is_closed"].astype(bool)].reset_index(drop=True)
+            fr[tf] = f
+        _W["frames"][b] = fr
+        _W["closes"][b] = {tf: (f["time_raw"].to_numpy(dtype="int64") + analysis.TF_SECONDS[tf])
+                           for tf, f in fr.items() if f is not None and not f.empty}
         _W["rows"][b] = {int(r[0]) + 300: r for r in _W["snap"]["candles"][b].get("M5") or []}
     return _W["frames"][b], _W["rows"][b]
+
+
+def window_at(frames: dict, closes: dict, T: int, bars: dict | None) -> tuple[dict, dict]:
+    """Frames limited to candles closed at or before T and, with a lookback, to the last N of them per
+    timeframe. Returns (frames, short) where short = {tf: available} for timeframes with fewer than N closed
+    candles at T (disclosed: the replay then sees less history than the live provider would)."""
+    if bars is None:
+        return frames, {}
+    out, short = {}, {}
+    for tf, f in frames.items():
+        if f is None or f.empty or tf not in closes:
+            out[tf] = f
+            continue
+        k = int(closes[tf].searchsorted(T, side="right"))
+        n = int(bars.get(tf, k))
+        out[tf] = f.iloc[max(0, k - n):k]
+        if k < n:
+            short[tf] = k
+    return out, short
 
 
 def evaluate(e: dict, T: int) -> dict:
     """One replay step for one symbol (worker-side)."""
     frames, rows = _frames(e)
+    frames, short = window_at(frames, _W["closes"][e["broker_symbol"]], T, _W["lookback"])
     point = (e.get("spec") or {}).get("point") or 0.0
     e2 = copy.copy(e)
     e2["quote"] = _quote_at(e, rows, T, point)
@@ -122,7 +178,7 @@ def evaluate(e: dict, T: int) -> dict:
                                            hash_result=False)
     regime = ((res.get("mtf") or {}).get("regime_by_tf") or {}).get("M15") if isinstance(res, dict) else None
     return {"symbol": e["canonical"], "T": T, "status": out.get("status"), "regime": regime,
-            "spread": e2["quote"]["spread_price"],
+            "spread": e2["quote"]["spread_price"], **({"lookback_short": short} if short else {}),
             "plans": [_light(p) for p in out.get("plans", [])]}
 
 
@@ -205,5 +261,19 @@ def run(rc: dict, out_dir: str | Path | None = None, snap: dict | None = None, p
     steps = [done[k] for k in sorted(wanted)]
     meta = {"run_id": snap.get("run_id"), "symbols": sorted({s["symbol"] for s in steps}),
             "offset_hours": (snap.get("clock") or {}).get("current_offset_hours")}
+    lb = lookback_bars(rc, engine_cfg(rc, copy.deepcopy(base_cfg)))
+    short_tf: dict = {}
+    for s in steps:
+        for tf in s.get("lookback_short") or {}:
+            short_tf[tf] = short_tf.get(tf, 0) + 1
+    meta["lookback"] = {"mode": rc.get("lookback", "live") if not isinstance(rc.get("lookback"), dict) else "custom",
+                        "bars": lb, "steps": len(steps),
+                        "steps_with_insufficient_history": sum(1 for s in steps if s.get("lookback_short")),
+                        "insufficient_by_timeframe": short_tf,
+                        "note": ("live-equivalent rolling windows (the last N closed candles per timeframe, as the live "
+                                 "provider fetches)" if rc.get("lookback", "live") == "live" else
+                                 "full history up to T (research mode)" if lb is None else "custom lookback")
+                                + ("; some steps had less history than the window (see insufficient_by_timeframe): "
+                                   "those steps see less context than live would" if short_tf else "")}
     return {"config": rc, "evaluation_hash": ehash, "fingerprint": fp, "dataset": dataset, "steps": steps,
             "snapshot_meta": meta, "snapshot": snap}

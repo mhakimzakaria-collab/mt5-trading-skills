@@ -17,6 +17,22 @@ python scripts/benchmark_replay.py                                    # before /
 ## Replay
 - **Chronological.** Every `stride_bars` closed M5 candles after `warmup_bars`, the full pipeline runs as of
   time T. Analysis uses only candles closed at or before T (`analysis.align`), including every higher timeframe.
+- **Live-equivalent lookback (M-3, default `lookback: live`).** Each step sees the candle windows the live
+  provider would have fetched at T: the last N closed candles per timeframe from `engine candles.bars` (D1
+  300, the others 500). `masi market` fetches N + 1 bars and drops the forming one.
+  - `lookback: full` keeps every candle up to T. It is a research mode, and its cost grows with history.
+  - `{"bars": {"M5": 1000}}` is a custom window. Unlisted timeframes keep the live count. Every count must be
+    at least `MIN_LOOKBACK` (100; D1 30), so indicator warm-up and zone / structure history are never starved.
+  - **Disclosure:** a step whose data holds fewer closed candles than the window records `lookback_short`
+    (timeframe → available count). The run reports `snapshot_meta.lookback` (mode, bars, number of short
+    steps, by timeframe). Those steps saw less context than live would have.
+  - **Setup evidence across the window edge:** the setup engine's evidence warm-up and unknown-cycle blocking
+    apply (`snd-setup-lifecycle.md`), so a window never invents a setup from truncated candles.
+  - **CLI:** `masi replay --lookback live|full|M5=1000,M15=800`. The lookback is part of the checkpoint
+    fingerprint.
+  - **Tests:** `tests/test_phase41_corrective_replay.py` covers equivalence with the live pipeline on the same
+    windows, full-mode equivalence, no future candles in any timeframe's window, prefix invariance,
+    serial = parallel, validation, and no resurrection across consecutive steps.
   The quote is rebuilt from that M5 candle (bid = close, ask = close + candle spread).
 - **Per step and per candidate**, it records: entry type, setup ID, states, opportunity class, primary reason,
   binding / advisory / not-evaluated checks, executable order prices, expiry, zone timeframe, score, and the

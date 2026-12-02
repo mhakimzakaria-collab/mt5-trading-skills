@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Before / after benchmark of the replay optimisations (offline, synthetic data).
 
+Runs with lookback "full" (every candle up to T), because the "before" path below is the full-history pipeline;
+the live-window lookback is benchmarked by scripts/benchmark_lookback.py.
+
 before : the plain pipeline per step: build a snapshot that ends at T, rebuild frames, full result hashes
 after-1: research.replay with frames built once per symbol and sliced at T, analysis hash skipped (1 process)
 after-N: the same with N worker processes
@@ -30,7 +33,7 @@ def main() -> int:
     ap.add_argument("--profile", default="A1")
     a = ap.parse_args()
     seed, cut = (int(x) for x in a.source.split(":"))
-    rc = {"source": a.source, "stride_bars": a.stride, "checkpoint": False, "profile": a.profile}
+    rc = {"source": a.source, "stride_bars": a.stride, "checkpoint": False, "profile": a.profile, "lookback": "full"}
     t = time.perf_counter()
     r1 = replay.run({**rc, "workers": 1})
     after1 = time.perf_counter() - t
