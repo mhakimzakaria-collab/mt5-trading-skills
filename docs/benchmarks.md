@@ -92,8 +92,19 @@ instrument (288 a day × 260 days), so about 25,000 steps at the default stride 
 - the Profile C M1 walk;
 - per-step frame slicing and `align` copies.
 
-## Known cost
-Profile C walking **M1** (synthetic M1 data) cost about 3.6 s per evaluation over the **full** M1 history,
-against about 0.3 s for M5. Most of that is M1 structure analysis. The live-window lookback limits M1 to the last
-500 closed candles (8.3 h), which bounds this cost; see the profiling note in the corrective checkpoint report.
-Making it faster still would need incremental analysis, an architectural change left for approval.
+## Known cost: Profile C (M1)
+- **Before the corrective checkpoint:** Profile C walking **M1** over the **full** synthetic M1 history cost
+  about 3.6 s per evaluation, against about 0.3 s for M5. Most of that was M1 structure analysis.
+- **Now:** the live-window lookback limits M1 to the last 500 closed candles (8.3 h), the window the live
+  provider uses. Measured on synthetic `2:1500:m1` (1 process, 5 steps, stride 80):
+
+  | profile | lookback | per step |
+  |---|---|---|
+  | A1 | live | 183 ms |
+  | C | live | 182 ms |
+  | C | full (about 7,500 M1 candles) | 910 ms |
+
+- A cProfile of C in live mode puts about 57 % of the time in indicator computation (`compute_indicators`,
+  pandas-heavy Wilder smoothing) and about 10 % in the setup walk. Changing the indicator numerics was judged
+  not low-risk, so it was left alone. Making indicators and structure incremental would be an architectural
+  change and is deferred until approved.

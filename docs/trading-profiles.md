@@ -48,6 +48,20 @@ Run `python scripts/baseline_compare.py` to see A and A1 side by side on the sam
 `tests/test_phase41_profiles.py` checks profile isolation, entry-type isolation, determinism, and that no
 profile touches the risk policy.
 
+## Profile C and M1 (known limitation)
+- C walks **M1**. The live provider fetches the last 500 closed M1 candles (about 8.3 hours), and replay uses the
+  same window by default (`lookback: live`). A C setup lives at most 90 minutes (45 tapped + 45 confirmed), so
+  every setup that can still be acted on lies inside the window.
+- Zones from higher timeframes can predate the M1 window. Their earlier touches are then unknown: the setup walk
+  waits for the evidence warm-up before it starts new setups and discloses this in `setup_walk_note`.
+- Cost (measured on synthetic `2:1500:m1`, one process): with the live window C costs about the same per step as
+  A1 (about 180 ms); on the full M1 history it costs about 910 ms per step. Most of the remaining time is in
+  indicator and structure computation, which is not incremental. Making it incremental is an architectural
+  change and was deferred.
+- Without M1 data (most CSV sets, synthetic sources without `:m1`), C falls back to the M5 walk and says so.
+- With cross-entry-type de-duplication, a fresh first touch and the confirmed pullback of the same touch cycle
+  never both execute: see `snd-setup-lifecycle.md`.
+
 ## Status
 B and C are **research hypotheses**. They are not calibrated and never the default. No profile has been
 validated on historical data yet; see `replay-and-ablation.md` for the framework that will do it.

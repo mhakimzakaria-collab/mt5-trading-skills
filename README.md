@@ -5,7 +5,7 @@
 > ⚠️ **Experimental trading research software.**
 > - The framework is **read-only**. **Automated order execution is not supported.** MASI never places, modifies or closes orders.
 > - **Current Setup Scores are not win probabilities.** **Trading profitability has not been established.**
-> - **Phase 4.1** (opportunity calibration, on the `feature/phase-4.1-opportunity-calibration` branch, unreleased) adds a persistent setup lifecycle, entry types, trading profiles, diagnostics and an offline replay framework. **No profile or threshold has been calibrated on historical data yet.**
+> - **Phase 4.1** (opportunity calibration, on the `feature/phase-4.1-opportunity-calibration` branch, unreleased) adds a persistent setup lifecycle, entry types, trading profiles, diagnostics and an offline replay framework. **No profile or threshold has been calibrated on historical data yet.** A corrective checkpoint (time-correct setup membership, a shared holdout registry, checkpoint fingerprints, cross-type de-duplication and live-equivalent replay windows) is on the same branch; live validation has not been run.
 > - Historical Asset Behaviour Profiling is **planned for Phase 5**. Claude skill slash commands are **not yet available**; today MASI is used through its command line.
 > - Read the [trading risk disclaimer](#trading-risk-disclaimer).
 
@@ -36,7 +36,7 @@
 - Persistent setup lifecycle (Phase 4.1): POTENTIAL → TAPPED → CONFIRMED → AWAITING_PULLBACK ⇄ ENTRY_CANDIDATE → ENTRY_READY / CONSUMED / EXPIRED / INVALIDATED. Stable setup IDs, distinct-touch counting, and a confirmation that survives the second-touch pullback
 - Entry types (confirmed second-touch pullback = primary; fresh first touch and breakout-retest = experimental) and trading profiles (A1 default; B and C experimental)
 - Opportunity diagnostics: 12 opportunity classes, primary and all overlapping reasons, failed vs not-evaluated checks, a per-symbol "why", and a run funnel
-- Offline research framework: chronological replay, simulated fills with intrabar-ambiguity policies, cost scenarios, 60/20/20 splits with a holdout lock, a seeded random-entry benchmark, block bootstrap, and single-factor ablation
+- Offline research framework: chronological replay with live-equivalent candle windows (default), simulated fills with intrabar-ambiguity policies, cost scenarios, 60/20/20 splits with a shared holdout registry, fingerprinted checkpoints, a seeded random-entry benchmark, block bootstrap, and single-factor ablation
 - Interactive HTML and SVG charts (layer toggles, hover details)
 - Market Intelligence Mode and Account-Aware Mode
 - Offline synthetic demonstration (no MT5, no broker data)
@@ -195,6 +195,7 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e .
 **Configuration.**
 - **Defaults** ship inside the package.
 - **Editing**: `masi init-config` copies them to `./config/` as `*.example.yaml`. Put your overrides in `./config/<name>.yaml` (gitignored), e.g. `engine.yaml`, `universe.yaml`, `risk.yaml`.
+- **Upgrading**: a local `./config/<name>.example.yaml` replaces the packaged defaults as the base. A copy made by an older version (different `config_schema`) is refused with the missing keys and migration steps; MASI never rewrites your files. Deprecated keys (for example `plan.max_chase_atr`, replaced by `setup.pullback_limit_max_atr`) print a `config warning:` on stderr.
 - **Environment variables**: `MASI_CONFIG_DIR` points to another config folder; `MASI_HOME` sets where `runs/` and `state/` are written (default: the current directory).
 
 Common settings:
@@ -263,6 +264,7 @@ The offline suite uses a fake MT5 module and synthetic candles; it needs no term
 - multi-timeframe look-ahead and price-scaling invariance;
 - entry/stop/target arithmetic, money and margin, kill switches, lifecycle transitions, hard-rejection precedence;
 - packaged configuration and the CLI;
+- Phase 4.1 corrective checkpoint: group membership changes (expiry, invalidation, join, split, merge, rolling window, restart, saved snapshot), cross-type de-duplication, holdout-registry bypasses and concurrency, checkpoint fingerprints, lookback modes, config migration, and the sanitized live-compare script.
 - Phase 4.1: BUY/SELL second-touch lifecycle regressions, mirrored execution costs, diagnostics, profile and entry-type isolation, replay determinism, prefix invariance, intrabar ambiguity, and optimisation equivalence (parallel workers, checkpoint resume, frame reuse).
 
 CI runs the suite on Windows and Linux, and also builds the package, installs the wheel into a clean environment and runs the demo ([workflow](.github/workflows/tests.yml)).

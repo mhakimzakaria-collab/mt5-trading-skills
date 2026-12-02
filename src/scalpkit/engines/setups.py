@@ -11,10 +11,34 @@ NOTATION  d = +1 for a demand / bullish setup, -1 for a supply / bearish setup. 
 candle closed at or before the walk candle's close (causal). "Near edge" = the entry-range edge price meets
 first coming from the away side; "far edge" = the other edge.
 
-ZONE AVAILABILITY  a member zone is usable from the close of its confirmation candle
-(formation.confirmation_time_raw). At walk candle j only members available before j opened are used; the
-group's touch edge at j is the near edge of those members (higher-timeframe zones become usable as soon as
-they exist; their touches are measured on walk-timeframe candles, so no higher-timeframe visibility delay).
+ZONE AVAILABILITY  a zone is usable over [close of its confirmation candle, end), where end is the close of
+the candle that invalidated it, or the time a setup on it was structurally invalidated. Zones that have since
+ended are still walked over their usable period (HISTORICAL MEMBERSHIP: the group at walk candle j is formed
+only from zones usable at j, never from zones that end or appear later). Groups are re-formed whenever the
+usable set changes (union-find linking with the zone-group link gap). Higher-timeframe zones become usable as
+soon as they exist; their touches are measured on walk-timeframe candles.
+
+IDENTITY  a setup's identity is hash(entry type, side, member zone ids at the first touch, first-touch time) and
+never changes. The GROUP identity is mutable: when zones expire, break, join, split or merge, the setup follows
+its zones (lineage = the current group with the largest overlap, ties to the lowest group key); current_group_id
+only says where it is displayed. When two live setups end up in one group the older one survives and the other
+ends EXPIRED with merged_into. When every zone of a setup's lineage has ended, the setup ends (INVALIDATED when a
+zone broke, EXPIRED otherwise).
+
+RE-ARM LEDGER  every ended type-2 setup leaves its price region in a ledger. A new setup may not start in an
+overlapping region until a walk close lies at least rearm_atr * ATR beyond the region on the away side (new
+market evidence). Refusals are recorded (rearm_blocks). This is a region rule, not a global ban: a genuine new
+approach after departure starts a new setup.
+
+TRUNCATED HISTORY  in a rolling window (live provider, replay lookback: live) zones can predate the first walk
+candle, so their earlier touches are unknown. Then no new setup starts until tapped_valid + confirmed_valid
+minutes of evidence have been walked; a touch seen during that warm-up is an UNKNOWN_CYCLE ledger entry (blocked
+until its possible lifetime has passed, then a re-arm is required). Zones older than the window are never
+treated as fresh. Disclosed in history_truncated / walk_note.
+
+CROSS-TYPE DE-DUPLICATION  with several entry types enabled, one touch cycle of one zone region yields one
+executable setup: the earliest consumption wins, ties by ENTRY_TYPE_PRIORITY. The other is marked duplicate_of
+(per-type statistics are kept; the plan fails DUPLICATE_OPPORTUNITY; replay never fills it).
 
 DISTINCT TOUCH  candle j touches if its wick reaches the near edge (d=+1: low <= edge; d=-1: high >= edge).
 A touch is DISTINCT only when the setup is ARMED. The walk starts armed when the first usable candle closes at
@@ -47,8 +71,8 @@ TYPE 2  SND_CONFIRMED_PULLBACK (primary model; default)
   a confirming break that is later REJECTED (closes back through its level within accept_bars) revokes the
   confirmation from the moment the rejection is visible, unless the entry was already consumed; the setup
   returns to TAPPED (same identity, same first-touch expiry) and may confirm again.
-  After a terminal state a later distinct touch starts a NEW setup (new identity); terminal setups are never
-  resurrected.
+  After a terminal state a later distinct touch starts a NEW setup (new identity) only after the re-arm
+  condition of the ledger has been met; terminal setups are never resurrected.
 
 TYPE 1  SND_FRESH_FIRST_TOUCH (experimental): a fresh group (no touch since availability) whose best zone
   score >= fresh_min_zone_score. While price is within fresh_limit_max_atr of the near edge a LIMIT at the

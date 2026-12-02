@@ -7,6 +7,48 @@ All notable changes to MT5 AI Scalping Intelligence (MASI). Versions follow [PEP
 No release tag. Profile A (the v0.4.0-alpha behaviour) is reproducible only from the tag
 (`scripts/baseline_compare.py`). A1, the new default, is **not** identical to A; the differences below are intentional.
 
+### Corrective checkpoint (findings of the Phase 4.1 acceptance review)
+Report: `docs/phase-reports/phase-4.1-corrective-checkpoint.md`. Review: `docs/phase-reports/phase-4.1-acceptance-report.md`.
+
+- **H-1, no setup resurrection from group membership changes.** Setups were reconstructed from the zones active
+  *now*, so a zone expiring, breaking, joining, splitting or merging rewrote the setup history, and a consumed
+  setup could reappear as a new first touch. The setup walk now uses each zone's own usable period
+  `[confirmation close, end)` at every historical time (historical membership only, never future membership).
+  - Persistent setup identity is separate from the mutable group identity. A setup follows its zones through
+    group changes; `current_group_id` only says where it is displayed.
+  - Merges keep the older live setup; the other ends EXPIRED with `merged_into`.
+  - A re-arm ledger of ended setup regions: a new setup in that price region needs a close at least `rearm_atr`
+    beyond it (new market evidence). It is a region rule, not a global ban.
+  - Rolling windows: when zones predate the window, no new setup starts until the evidence warm-up has passed,
+    and the truncation is disclosed (`history_truncated`, `setup_walk_note` in `masi scalp --json`).
+- **H-2, shared holdout registry.** The holdout lock lived in each run's output directory and could be
+  bypassed by changing the directory, the configuration, the checkpoint location or the experiment name. It is
+  now one registry per user outside the repository (`$MASI_HOLDOUT_REGISTRY`, else
+  `~/.masi/research/holdout_registry.json`), keyed by dataset content fingerprints, instruments and timeframes,
+  and holdout bounds. Updates are atomic (exclusive lock file + `os.replace`). It is a research-governance
+  safeguard, not a tamper-proof security boundary.
+- **M-1, checkpoint fingerprint.** Resume requires the same schema version, dataset content hash, code version
+  and source hash, effective configuration, profile and entry types, execution assumptions, replay settings
+  (including lookback) and split fractions. A stale checkpoint is refused with the list of differing parts.
+- **M-2, cross-entry-type de-duplication.** One touch cycle of one zone region yields one executable setup:
+  earliest consumption wins, ties by priority `SND_CONFIRMED_PULLBACK`, `BREAKOUT_RETEST`,
+  `SND_FRESH_FIRST_TOUCH`. The duplicate keeps its per-type statistics, is marked `duplicate_of` and fails the
+  technical check `DUPLICATE_OPPORTUNITY`; replay never fills it.
+- **M-3, live-equivalent replay.** `lookback: live` (default) gives each step the live provider's windows (the
+  last N closed candles per timeframe); `full` and custom windows (`--lookback M5=1000`) remain. Short history is
+  disclosed per step and per run, never silently truncated. Per-step cost no longer grows with history
+  (`docs/benchmarks.md`).
+- **L-1.** `plan.max_chase_atr` is formally deprecated: an override prints a migration warning pointing to
+  `setup.pullback_limit_max_atr` and is never mapped silently.
+- **L-2.** The packaged example configs carry `config_schema: 2`. A local `config/<name>.example.yaml` copied by
+  an older version is refused with the missing keys and migration steps; user files are never modified.
+- **L-3.** Profile C: the live-window lookback bounds the M1 walk to 500 candles (measured: C costs the same per
+  step as A1 in live mode); the M1 limitation is documented. No rewrite.
+- **Live-validation tooling:** `docs/live-validation-runbook.md` and `scripts/live_compare.py` (sanitized
+  comparison and consecutive-scan continuity check). Tested on synthetic data only; **live validation has not
+  been run.**
+- **Tests:** 320 to 373 (53 added); none removed or weakened.
+
 ### Fixed (verified issues from the Phase 4.1 assessment)
 - **Second-touch reset.** v0.4.0 recomputed confirmation from the latest tap, so a re-tap erased an earlier
   confirmation, and `CONFIRMED_PRICE_DEPARTED` was terminal. Setups are now persistent

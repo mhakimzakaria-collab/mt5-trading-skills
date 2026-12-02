@@ -10,7 +10,7 @@ Invoke as `masi <command>` or `python -m scalpkit <command>`. The global option 
 |---|---|
 | `demo [--out DIR]` | Generates deterministic **synthetic** candles for the fictitious symbol `SYNTH` and runs zones → levels → structure → confluence → plans → charts. Writes `SYNTHETIC_plans.json`, `SYNTHETIC_plans.txt` and `charts4/SYNTHETIC_*.svg/.html`. Default output: `runs/demo` |
 | `safety` | Prints the allow-list, the calculation-only functions and the explicit deny-list |
-| `init-config [--dir DIR] [--force]` | Copies the packaged `engine/universe/risk.example.yaml` to `./config` (or `DIR`). Overrides go in `<name>.yaml` beside them |
+| `init-config [--dir DIR] [--force]` | Copies the packaged `engine/universe/risk.example.yaml` to `./config` (or `DIR`). Overrides go in `<name>.yaml` beside them. A local example copy from an older version (other `config_schema`) is refused with migration steps; `--force` (explicit only) writes fresh copies |
 | `verify-snapshot <run_id\|path>` | Recomputes a saved snapshot's SHA-256 (reproducibility check) |
 
 ## Live commands (Windows, running and logged-in MT5 terminal)
