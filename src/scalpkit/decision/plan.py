@@ -68,6 +68,7 @@ DEFAULTS = {
     "tp_separation_atr": 0.5, "merge_atr": 0.25, "frontrun_atr": 0.05, "min_rr_gross": 1.5, "min_rr_net": 1.5,
     "max_cost_share_of_sl": 0.15, "tapped_valid_bars_m5": 24, "confirmed_valid_bars_m5": 6,
     "stale_candle_seconds": 660, "target_policy": "NEAREST", "meaningful_tp_atr": 1.0,
+    "spread_gate": None,          # None | NORMAL_ONLY (profile C: an ELEVATED spread also blocks execution)
 }
 HTF_SOURCES = ("H1", "D1", "PDH", "PDL")
 MINOR_SOURCES = ("M5", "M15", "M1")
@@ -75,7 +76,7 @@ SLIPPAGE_DEFAULT = {"market": 0.5, "limit": 0.5, "stop": 0.5, "take_profit": 0.5
 CHECK_ORDER = {
     "data": ["DATA_UNAVAILABLE", "DATA_STALE_QUOTE", "DATA_STALE_CANDLES"],
     "technical": ["INVALID_GEOMETRY", "SL_TOO_WIDE_FOR_SCALPING", "NO_STRUCTURAL_TARGET", "GROSS_RR_BELOW_MINIMUM"],
-    "execution": ["NO_EXECUTABLE_QUOTE", "TRADE_DISABLED", "TRADE_CLOSE_ONLY", "SPREAD_SPIKE", "COST_TOO_HIGH_VS_SL",
+    "execution": ["NO_EXECUTABLE_QUOTE", "TRADE_DISABLED", "TRADE_CLOSE_ONLY", "SPREAD_SPIKE", "SPREAD_ABOVE_PROFILE_GATE", "COST_TOO_HIGH_VS_SL",
                   "NET_RR_BELOW_MINIMUM", "COMMISSION"],
     "account": ["ACCOUNT_HALTED", "RISK_NOT_DETERMINABLE", "MIN_LOT_ABOVE_CONFIG", "RISK_ABOVE_CAP",
                 "RISK_WOULD_BREACH_FLOOR", "MARGIN_TOO_HIGH", "POSITION_LIMIT", "SINGLE_ENTRY_SUPERSEDED"],
@@ -456,6 +457,10 @@ def build_plan(setup: dict, res: dict, P: dict, sym: dict, cfg: dict, mode: str,
     chk("SPREAD_SPIKE", "execution", sp_status == "SPIKE", sp_status, "live < 2x median",
         status=None if sp_status in ("NORMAL", "ELEVATED", "SPIKE") else "NOT_EVALUATED",
         detail=None if sp_status in ("NORMAL", "ELEVATED", "SPIKE") else f"spread status {sp_status}")
+    if q.get("spread_gate") == "NORMAL_ONLY":
+        known = sp_status in ("NORMAL", "ELEVATED", "SPIKE")
+        chk("SPREAD_ABOVE_PROFILE_GATE", "execution", known and sp_status != "NORMAL", sp_status, "NORMAL",
+            status=None if known else "NOT_EVALUATED")
     cshare = loss_cost / sl_dist if sl_dist > 0 else None
     chk("COST_TOO_HIGH_VS_SL", "execution", cshare is not None and cshare > q["max_cost_share_of_sl"], cshare,
         q["max_cost_share_of_sl"], status=None if cshare is not None else "NOT_EVALUATED")

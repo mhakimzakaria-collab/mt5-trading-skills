@@ -213,7 +213,7 @@ def run_symbol(canonical: str, frames: dict[str, pd.DataFrame], cfg: dict, quote
         "setups": setups_,
         "opportunities": opportunities,
         "profile": eng.get("profile") or "A1", "entry_types": entry_types,
-        "setup_lifecycle_note": setups.NOTE,
+        "setup_lifecycle_note": S["note"], "setup_walk_tf": S["walk_tf"],
         "scores_note": "Asset Behaviour Score (Phase 5) and Current Setup Score (Phase 4) are separate and not "
                        "computed here; confluence_score is one technical input, not a probability.",
     }

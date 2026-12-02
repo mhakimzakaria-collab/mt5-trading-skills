@@ -641,12 +641,18 @@ def build(groups: list[dict], zones_by_id: dict, P: dict, struct: dict, T: int, 
     """All setups as of T. Returns {"by_group": {group_id: {entry_type: ...}}, "retests": [...], "params": q}."""
     q = params(p)
     W = _Walk(P, q["walk_tf"])
+    walk_note = None
+    if not W.ok and q["walk_tf"] != "M5":                  # e.g. profile C without M1 data: fall back, disclosed
+        walk_note = f"walk timeframe {q['walk_tf']} unavailable: fell back to M5"
+        q = {**q, "walk_tf": "M5"}
+        W = _Walk(P, "M5")
     by_group = {}
     if any(et in entry_types for et in ("SND_CONFIRMED_PULLBACK", "SND_FRESH_FIRST_TOUCH")):
         for g in groups:
             by_group[g["group_id"]] = snd_setups(g, zones_by_id, P, struct, T, q, entry_types, snd_max_age, W)
     retests = retest_setups(P, struct, T, q, W) if "BREAKOUT_RETEST" in entry_types else []
-    return {"by_group": by_group, "retests": retests, "params": q, "entry_types": list(entry_types), "note": NOTE}
+    return {"by_group": by_group, "retests": retests, "params": q, "entry_types": list(entry_types),
+            "note": NOTE + (f" {walk_note}." if walk_note else ""), "walk_tf": q["walk_tf"], "walk_note": walk_note}
 
 
 def public(inst: dict | None) -> dict | None:

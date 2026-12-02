@@ -6,6 +6,7 @@
   python -m scalpkit snd     [--symbols XAUUSD,EURUSD] [--tf H1,M15] [--snapshot latest|<run_id>] [--chart] [--json]
   python -m scalpkit analyze [--symbols ...] [--snapshot latest|<run_id>] [--chart] [--json]
   python -m scalpkit scalp   [--symbols ...] [--mode intelligence|account] [--risk-scenario default|low|moderate|wide] [--chart]
+                             [--profile A1|B|C] [--entry-types SND_CONFIRMED_PULLBACK,BREAKOUT_RETEST,...]
   python -m scalpkit demo    [--out DIR]          (offline synthetic demonstration)
   python -m scalpkit init-config [--dir DIR] [--force]
   (snd / analyze / scalp accept --provider mt5|snapshot|csv|synthetic [--source ...] [--asof EPOCH])
@@ -98,13 +99,19 @@ def cmd_snd(a, cfg) -> int:
     return 0
 
 
+def _entry_types(a):
+    v = getattr(a, "entry_types", None)
+    return [x.strip() for x in v.split(",") if x.strip()] if v else None
+
+
 def cmd_analyze(a, cfg) -> int:
     from .engines import analysis_runner
 
     only = [s.strip() for s in a.symbols.split(",")] if a.symbols else None
     provider, snap, run_dir = _open(a, cfg, only)
     try:
-        res = analysis_runner.run(snap, cfg, only=only, out_dir=run_dir, charts=a.chart)
+        res = analysis_runner.run(snap, cfg, only=only, out_dir=run_dir, charts=a.chart, profile=a.profile,
+                                  entry_types=_entry_types(a))
     finally:
         provider.close()
     if a.json:
@@ -127,7 +134,8 @@ def cmd_scalp(a, cfg) -> int:
     provider, snap, run_dir = _open(a, cfg, only)
     try:
         res = plan_runner.run(snap, cfg, mode, a.risk_scenario, only, run_dir, a.chart, calc=provider.calculator(),
-                              persist_account=(provider.live and mode == "ACCOUNT_AWARE"))
+                              persist_account=(provider.live and mode == "ACCOUNT_AWARE"), profile=a.profile,
+                              entry_types=_entry_types(a))
     finally:
         provider.close()
     res["provider"] = snap.get("provider", provider.name)
@@ -226,6 +234,15 @@ def _provider_args(p):
     p.add_argument("--asof", type=int, default=None, help="csv provider: only candles closed at this raw epoch time")
 
 
+def _profile_args(p):
+    p.add_argument("--profile", default=None,
+                   help="trading profile: A1 (default, corrected conservative) | B | C (experimental). "
+                        "Profile A = v0.4.0-alpha baseline: use scripts/baseline_compare.py")
+    p.add_argument("--entry-types", default=None,
+                   help="comma-separated entry types overriding the profile: SND_CONFIRMED_PULLBACK, "
+                        "SND_FRESH_FIRST_TOUCH, BREAKOUT_RETEST (types other than SND_CONFIRMED_PULLBACK are experimental)")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="scalpkit", description=f"scalpkit {__version__}: read-only MT5 analysis (never trades)")
     ap.add_argument("--config-dir", default=None)
@@ -251,11 +268,13 @@ def main(argv=None) -> int:
     p.add_argument("--snapshot", default=None, help="'latest' or a run_id; default: take a fresh live snapshot")
     p.add_argument("--chart", action="store_true", help="write annotated SVG + interactive HTML charts")
     p.add_argument("--json", action="store_true")
+    _profile_args(p)
     p = sub.add_parser("scalp", help="Phase 4 trade plans (entry / SL / TP / risk / eligibility); never places orders")
     _provider_args(p)
     p.add_argument("--symbols", default=None)
     p.add_argument("--mode", choices=["intelligence", "account"], default="intelligence")
     p.add_argument("--risk-scenario", default="default", help="default (2%%) or a research scenario: low (1%%), moderate (3%%), wide (5%%)")
+    _profile_args(p)
     p.add_argument("--snapshot", default=None, help="'latest' or a run_id; default: take a fresh live snapshot")
     p.add_argument("--chart", action="store_true")
     p.add_argument("--json", action="store_true")
@@ -272,13 +291,14 @@ def main(argv=None) -> int:
     from scalpkit.mt5base.errors import MT5ConnectionError, MT5Error
 
     from .core.config import ConfigError, load_config
+    from .core.profiles import ProfileError
     from .providers import ProviderError
 
     try:
         cfg = load_config(a.config_dir)
         return {"market": cmd_market, "clock": cmd_clock, "symbols": cmd_symbols,
                 "verify-snapshot": cmd_verify, "snd": cmd_snd, "analyze": cmd_analyze, "scalp": cmd_scalp, "demo": cmd_demo, "init-config": cmd_init_config, "safety": cmd_safety}[a.cmd](a, cfg)
-    except (ConfigError, ProviderError) as e:
+    except (ConfigError, ProviderError, ProfileError) as e:
         print(f"Config error: {e}", file=sys.stderr)
         return 2
     except MT5ConnectionError as e:

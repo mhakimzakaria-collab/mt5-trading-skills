@@ -35,8 +35,10 @@ def make_provider(kind: str, cfg: dict, source: str | None = None, asof: int | N
             raise ProviderError("--source DIR is required for the csv provider")
         return HistoricalCSVProvider(source, asof=asof)
     if kind == "synthetic":
-        seed, _, cut = (source or "").partition(":")
-        return SyntheticProvider(int(seed) if seed else None, int(cut) if cut else None)
+        parts = (source or "").split(":")             # "seed:cut[:m1]"
+        seed = parts[0] if parts else ""
+        cut = parts[1] if len(parts) > 1 else ""
+        return SyntheticProvider(int(seed) if seed else None, int(cut) if cut else None, m1="m1" in parts[2:])
     if kind == "remote":
         return RemoteAPIProvider(source)
     raise ProviderError(f"unknown provider {kind!r} (mt5, snapshot, csv, synthetic, remote)")

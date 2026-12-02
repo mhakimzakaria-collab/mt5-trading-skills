@@ -187,6 +187,30 @@ profiles:                        # trading profiles x entry types (core/profiles
     entry_types: [SND_CONFIRMED_PULLBACK]
     setup: {}
     plan: {}
+  B:
+    description: balanced research profile - wider confirmation evidence, unbounded pullback limit, retest entries
+    experimental: true
+    entry_types: [SND_CONFIRMED_PULLBACK, BREAKOUT_RETEST]
+    setup:
+      confirmations: [STRUCTURE, REJECTION, SWEEP_RECLAIM]
+      pullback_limit_max_atr: null   # pending pullback limit at the frozen near edge however far price departed
+      confirmed_valid_minutes: 180
+    plan:
+      target_policy: FIRST_MEANINGFUL
+  C:
+    description: aggressive M1 research profile - M1 walk and triggers, short windows, strict spread gate
+    experimental: true
+    entry_types: [SND_CONFIRMED_PULLBACK, SND_FRESH_FIRST_TOUCH]
+    setup:
+      walk_tf: M1                    # falls back to M5 (disclosed) when no M1 candles exist
+      confirmations: [M1_STRUCTURE, M1_SWEEP_RECLAIM, STRUCTURE, REJECTION]
+      contradiction: M5_CHOCH
+      tapped_valid_minutes: 45
+      confirmed_valid_minutes: 45
+      terminal_display_minutes: 30
+    plan:
+      spread_gate: NORMAL_ONLY       # an ELEVATED spread also blocks execution (M1 targets are small)
+      max_sl_atr: 1.5
 
 indicators:                    # passed to mt5_gdrive.analysis.indicators (reused, unchanged)
   ema_fast: 50
