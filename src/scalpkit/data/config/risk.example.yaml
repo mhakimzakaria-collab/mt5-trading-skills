@@ -1,5 +1,7 @@
 # Risk settings (approved 2026-12-01). Copy to config/risk.yaml to customise.
 # Used by Phase 4 trade plans (account-aware eligibility) and informational affordability figures.
+config_schema: 2               # 1 = v0.4.0-alpha, 2 = Phase 4.1; a local *.example.yaml copy with another
+                               # schema is refused with migration instructions (core/config.py)
 start_balance: 100.0
 account_currency: USD
 leverage: 500

@@ -121,6 +121,7 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
                          "prelim_eligibility_flags": e.get("prelim_eligibility_flags", []), "timeframes": res["data_quality"]},
         "plans": plans,
         "profile": res.get("profile"), "entry_types": res.get("entry_types"),
+        "setup_walk_tf": res.get("setup_walk_tf"), "setup_walk_note": res.get("setup_walk_note"),
         "decision": next((p["direction"] for p in plans if p["lifecycle_state"] == "ENTRY_READY"),
                          "WAIT" if any(p["direction"] == "WAIT" for p in plans) else "NO TRADE"),
     }

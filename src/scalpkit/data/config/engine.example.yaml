@@ -1,4 +1,6 @@
 # Engine settings. Copy to config/engine.yaml to customise.
+config_schema: 2               # 1 = v0.4.0-alpha, 2 = Phase 4.1; a local *.example.yaml copy with another
+                               # schema is refused with migration instructions (core/config.py)
 mt5:
   terminal_path: auto          # attach to the running terminal; no login/password is ever read
   connect_timeout_ms: 60000
@@ -125,7 +127,8 @@ confluence:
   htf: H1
   prox_atr: 0.5
   watch_atr: 3.0
-  max_chase_atr: 1.0           # confirmed but farther than this -> CONFIRMED_PRICE_DEPARTED
+  max_chase_atr: 1.0           # confluence entry_window LABEL only (NEAR vs DEPARTED); the pending-pullback
+                               # limit distance is setup.pullback_limit_max_atr
   tap_recency_bars: 8
   confirm_window_bars: 24
   lookback_bars: 16

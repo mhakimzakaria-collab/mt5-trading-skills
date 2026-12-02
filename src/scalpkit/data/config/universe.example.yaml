@@ -2,6 +2,8 @@
 # Each canonical name lists broker aliases. Resolution order (never guesses):
 #   explicit broker_symbol -> exact -> case-insensitive exact (canonical, then aliases)
 #   -> alias/canonical root + one known suffix -> otherwise NOT_FOUND / AMBIGUOUS.
+config_schema: 2               # 1 = v0.4.0-alpha, 2 = Phase 4.1; a local *.example.yaml copy with another
+                               # schema is refused with migration instructions (core/config.py)
 known_suffixes: [".m", ".r", ".a", ".i", ".pro", ".ecn", ".raw", ".std", "-ecn", "-pro", "_i", "+", "#", "m", "."]
 
 symbols:

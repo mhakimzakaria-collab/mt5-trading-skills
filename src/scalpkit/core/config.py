@@ -61,20 +61,79 @@ def _read(path: Path) -> dict:
     return data
 
 
+# Deprecated settings: (section, *path) -> migration advice. They are never mapped silently.
+DEPRECATED = {
+    ("engine", "plan", "max_chase_atr"): (
+        "plan.max_chase_atr is deprecated since Phase 4.1 and has no effect on entries: the pending-pullback limit "
+        "distance is setup.pullback_limit_max_atr (default 1.0 ATR; null = unbounded), and confluence.max_chase_atr "
+        "only labels the confluence entry_window. Move your value to setup.pullback_limit_max_atr in "
+        "config/engine.yaml and remove plan.max_chase_atr."),
+}
+
+
+def _missing_keys(packaged: dict, local: dict, depth: int = 2, prefix: str = "") -> list[str]:
+    out = []
+    for k, v in packaged.items():
+        if k not in local:
+            out.append(prefix + k)
+        elif depth > 1 and isinstance(v, dict) and isinstance(local.get(k), dict):
+            out += _missing_keys(v, local[k], depth - 1, prefix + k + ".")
+    return out
+
+
+def _check_local_example(name: str, path: Path, local: dict, packaged: dict) -> None:
+    """A local <name>.example.yaml REPLACES the packaged defaults as the base. A copy made by an older version
+    (different config_schema) would hide every newer setting, so it is refused with migration steps. User files
+    are never modified."""
+    want, have = packaged.get("config_schema"), local.get("config_schema")
+    if have == want:
+        return
+    miss = _missing_keys(packaged, local)
+    raise ConfigError(
+        f"{path} is an out-of-date copy of the packaged defaults (config_schema {have or '1 (v0.4.0)'}; this version "
+        f"expects {want}). Because it takes precedence over the packaged defaults, newer settings would be missing"
+        + (f" ({', '.join(miss[:12])}{', ...' if len(miss) > 12 else ''})" if miss else "") + ". Nothing was changed. "
+        f"To migrate: (1) put only the settings you changed into {path.parent / (name + '.yaml')} (deep-merged over "
+        f"the defaults; list just those keys); (2) move the old copy aside, e.g. rename it to {name}.example.v1.yaml, "
+        f"or delete it; (3) optional: 'masi init-config --force' writes fresh reference copies.")
+
+
+def _deprecations(name: str, user: dict) -> list[str]:
+    out = []
+    for (sec, *path), msg in DEPRECATED.items():
+        if sec != name:
+            continue
+        node = user
+        for k in path:
+            node = node.get(k) if isinstance(node, dict) else None
+            if node is None:
+                break
+        else:
+            out.append(msg)
+    return out
+
+
 def load_config(config_dir: str | Path | None = None) -> dict[str, Any]:
     d = Path(config_dir) if config_dir else config_dir_default()
-    cfg: dict[str, Any] = {"_sources": {}}
+    cfg: dict[str, Any] = {"_sources": {}, "_warnings": []}
     for name in NAMES:
         local_example = d / f"{name}.example.yaml"
-        example = local_example if local_example.exists() else PACKAGE_CONFIG_DIR / f"{name}.example.yaml"
+        packaged = PACKAGE_CONFIG_DIR / f"{name}.example.yaml"
+        example = local_example if local_example.exists() else packaged
         user = d / f"{name}.yaml"
         if not example.exists():
             raise ConfigError(f"missing default configuration {example}")
         base = _read(example)
-        merged = _deep_merge(base, _read(user)) if user.exists() else base
+        if example != packaged:
+            _check_local_example(name, local_example, base, _read(packaged))
+        over = _read(user) if user.exists() else {}
+        if over.get("config_schema") not in (None, base.get("config_schema")):
+            raise ConfigError(f"{user}: config_schema {over.get('config_schema')} does not match the defaults "
+                              f"({base.get('config_schema')}); remove config_schema from your override file")
+        cfg["_warnings"] += [f"{user}: {m}" for m in _deprecations(name, over)]
+        merged = _deep_merge(base, over) if user.exists() else base
         cfg[name] = merged
-        cfg["_sources"][name] = {"base": "packaged" if example.parent == PACKAGE_CONFIG_DIR else "local",
-                                 "override": user.exists()}
+        cfg["_sources"][name] = {"base": "packaged" if example == packaged else "local", "override": user.exists()}
     validate(cfg)
     cfg["_hash"] = canonical_hash({k: cfg[k] for k in NAMES})
     return cfg

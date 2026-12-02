@@ -391,6 +391,8 @@ def main(argv=None) -> int:
 
     try:
         cfg = load_config(a.config_dir)
+        for w in cfg.get("_warnings", []):
+            print(f"config warning: {w}", file=sys.stderr)
         return {"market": cmd_market, "clock": cmd_clock, "symbols": cmd_symbols,
                 "verify-snapshot": cmd_verify, "snd": cmd_snd, "analyze": cmd_analyze, "scalp": cmd_scalp, "demo": cmd_demo, "replay": cmd_replay, "ablate": cmd_ablate, "init-config": cmd_init_config, "safety": cmd_safety}[a.cmd](a, cfg)
     except (ConfigError, ProviderError, ProfileError, ValueError) as e:
