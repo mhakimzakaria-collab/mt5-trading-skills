@@ -49,8 +49,8 @@ TYPE 2  SND_CONFIRMED_PULLBACK (primary model; default)
   TAPPED          first distinct touch of the group (setup identity is fixed here)
   CONFIRMED       a configured confirmation (see CONFIRMATIONS) whose evidence candle opened at or after the
                   first touch and became visible (candle close) within tapped_valid_minutes of the first touch.
-                  The entry range (group core of the members usable at that moment), the near/far edges and
-                  the structural anchor are FROZEN here.
+                  The entry range, the near/far edges and the structural anchor are FROZEN here (see ENTRY
+                  INTEGRITY below).
   position at each later close c (dep = d * (c - near_edge) / ATR):
     inside the range, or 0 < dep <= entry_dev_atr   -> ENTRY_CANDIDATE, order MARKET
     entry_dev_atr < dep <= pullback_limit_max_atr  -> ENTRY_CANDIDATE, order LIMIT at the near edge
@@ -73,6 +73,23 @@ TYPE 2  SND_CONFIRMED_PULLBACK (primary model; default)
   returns to TAPPED (same identity, same first-touch expiry) and may confirm again.
   After a terminal state a later distinct touch starts a NEW setup (new identity) only after the re-arm
   condition of the ledger has been met; terminal setups are never resurrected.
+
+ENTRY INTEGRITY (Type 2 only)
+  The zone whose edge was reached at the first touch is the setup's ORIGINAL TOUCHED ZONE (touched_zone_id,
+  touched_zone_range). Its identity, touch evidence and structural stop anchor are kept for the whole life of
+  the setup. At confirmation the entry range is the touched zone intersected with the zones that were already
+  members at the first touch, are still members, strictly overlap the touched zone and are not EXHAUSTED at
+  that close; with no common range it is the touched zone itself. Group merges, bridges, timeframe priority and
+  zones that join after the touch never move, replace or widen it: they are context and confluence only.
+  Later distinct touches count only at the touched zone's own proximal edge (a return only to an adjacent zone
+  is not a second touch). When the touched zone leaves the usable set (broken / expired / exhausted) the setup
+  ends (INVALIDATED / EXPIRED, with the reason); no other zone is substituted.
+  EXHAUSTED (max_retests visits) zones stay in the context, structure, grouping, confluence and diagnostics
+  layers, but in default A1 they never anchor or define a Type 2 entry: an exhausted touched zone opens no
+  setup (exhausted_touch_skips), a touched zone that becomes exhausted before the entry EXPIRES the setup, and
+  an exhausted overlapping member is excluded from the intersection. setup.exhausted_entry_anchor = true
+  (EXPERIMENTAL, off by default, not approved) keeps such zones and flags the plan / research record with
+  exhausted_entry_anchor = true and an "EXPERIMENTAL" basis note.
 
 TYPE 1  SND_FRESH_FIRST_TOUCH (experimental): a fresh group (no touch since availability) whose best zone
   score >= fresh_min_zone_score. While price is within fresh_limit_max_atr of the near edge a LIMIT at the
@@ -130,6 +147,7 @@ DEFAULTS = {
     "retest_degrees": ["external"],
     "retest_valid_minutes": 180,
     "retest_max_breaks": 2,
+    "exhausted_entry_anchor": False,   # EXPERIMENTAL, off by default: let an EXHAUSTED zone anchor a type-2 entry
 }
 NOTE = ("Setup lifecycle reconstructed from closed candles only (deterministic, replay-safe). States are "
         "technical; execution and account eligibility are evaluated separately in the trade plan.")
@@ -414,8 +432,68 @@ def _active_geometry(members, anchor_key, d, t_open):
 
 def _freeze(geo, d):
     lo, hi = geo["core"]
-    return {"low": lo, "high": hi, "near_edge": hi if d == 1 else lo, "far_edge": lo if d == 1 else hi,
-            "basis": "group core of the member zones usable at confirmation (frozen)"}
+    out = {"low": lo, "high": hi, "near_edge": hi if d == 1 else lo, "far_edge": lo if d == 1 else hi,
+           "basis": geo.get("basis") or "group core of the member zones usable at confirmation (frozen)"}
+    for k in ("touched_zone_id", "zone_ids", "excluded_exhausted_zone_ids", "exhausted_zone_ids"):
+        if k in geo:
+            out[k] = geo[k]
+    return out
+
+
+# --------------------------------------------------------------------------- type-2 entry integrity
+# Phase 4.1 entry-integrity correction (approved Option A + narrow Option B). A type-2 (confirmed second-touch
+# pullback) setup is anchored on the zone it ORIGINALLY touched. Its entry range is the intersection of that
+# zone with the eligible member zones that genuinely overlap it; zones that are only adjacent (linked by the
+# group gap) or that bridge two groups are context, never the entry. Timeframe priority cannot replace the
+# touched zone, a joining zone cannot widen the range beyond it, and an EXHAUSTED zone (max_retests visits
+# reached, visible before the decision) neither anchors nor narrows the entry unless the experimental
+# setup.exhausted_entry_anchor is enabled (off by default; such setups are flagged exhausted_entry_anchor).
+def _exhausted_at(z: dict, max_retests: int | None) -> int | None:
+    """Close time of the candle of the zone's max_retests-th visit (when EXHAUSTED became visible), else None."""
+    if not max_retests:
+        return None
+    ev = z["lifecycle"].get("events") or []
+    if len(ev) >= max_retests and ev[max_retests - 1].get("visit_time_raw") is not None:
+        return int(ev[max_retests - 1]["visit_time_raw"]) + TF_SECONDS.get(z["formation"].get("timeframe", "M15"), 900)
+    return None
+
+
+def _t2_geometry(tz: str, g: dict, zones_by_id: dict, d: int, t_vis: int, exh_at: dict, allow_exhausted: bool,
+                 touch_members=None) -> dict:
+    """Entry geometry of a type-2 setup: its ORIGINAL touched zone, intersected only with zones that were already
+    members at the first touch (the touch evidence), are still usable, genuinely overlap it and are eligible.
+    Zones that joined later (bridges, adjacent higher-timeframe zones) are context only."""
+    zt = _iv(zones_by_id[tz])
+    allowed = set(touch_members) if touch_members is not None else set(g["member_ids"])
+    used, excl, exh_used = [tz], [], []
+    if exh_at.get(tz) is not None and exh_at[tz] <= t_vis:
+        exh_used.append(tz)
+    for zid in g["member_ids"]:
+        if zid == tz or zid not in allowed:                    # joined after the first touch: context only
+            continue
+        iv = _iv(zones_by_id[zid])
+        if not max(iv[0], zt[0]) < min(iv[1], zt[1]):          # adjacent / bridging zone: context only
+            continue
+        if exh_at.get(zid) is not None and exh_at[zid] <= t_vis:
+            if not allow_exhausted:
+                excl.append(zid)
+                continue
+            exh_used.append(zid)
+        used.append(zid)
+    ivs = [_iv(zones_by_id[z]) for z in used]
+    lo, hi = max(a for a, _ in ivs), min(b for _, b in ivs)
+    basis = ("original touched zone" + (" intersected with the overlapping eligible zones" if len(used) > 1 else "")
+             + " (frozen at confirmation)")
+    if lo >= hi:                                               # no common overlap: the touched zone alone
+        lo, hi, used = zt[0], zt[1], [tz]
+        basis = "original touched zone (overlapping zones share no common range; frozen at confirmation)"
+    geo = {"core": (lo, hi), "envelope": zt, "touch_edge": zt[1] if d == 1 else zt[0], "basis": basis,
+           "touched_zone_id": tz, "zone_ids": sorted(used), "excluded_exhausted_zone_ids": sorted(excl)}
+    if exh_used and allow_exhausted:
+        geo["exhausted_zone_ids"] = sorted(set(exh_used) & set(used))
+        if geo["exhausted_zone_ids"]:
+            geo["basis"] += "; EXPERIMENTAL: includes EXHAUSTED zones (setup.exhausted_entry_anchor)"
+    return geo
 
 
 def _zone_expiry(members, snd_max_age: dict) -> int | None:
@@ -457,6 +535,11 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
         spans[zid] = (st, en, why)
     if not spans:
         return res
+    from .snd import DEFAULT_PARAMS as _SNDP
+
+    mr = max_retests or _SNDP["max_retests"]
+    exh_at = {zid: _exhausted_at(zones_by_id[zid], mr) for zid in spans}
+    allow_exh = bool(q.get("exhausted_entry_anchor"))
     want2 = "SND_CONFIRMED_PULLBACK" in entry_types
     want1 = "SND_FRESH_FIRST_TOUCH" in entry_types
     contra = _contradictions(struct, d, q["contradiction"])
@@ -489,6 +572,7 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
     all2: list[dict] = []
     all1: list[dict] = []
     ledger: list[dict] = []                       # terminal type-2 regions awaiting re-arm
+    tz_ended: list[dict] = []                     # type-2 setups ended because their touched zone is ineligible
     groups, gkey_state, prev_close = [], None, None
 
     def usable(t_open):
@@ -503,9 +587,34 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
             return "INVALIDATED", "member zones invalidated (close beyond distal)"
         return "EXPIRED", "member zones ended (" + ", ".join(sorted(whys or {"ended"})) + ")"
 
+    def tz_ineligible(inst, t_open, usable_ids):
+        """Type-2 entry integrity: the original touched zone ended, or became EXHAUSTED (visible before this
+        candle) without the experimental exhausted-anchor option. Returns (state, reason) or None."""
+        tz = inst.get("touched_zone_id")
+        if not tz or inst["state"] in TERMINAL:
+            return None
+        if tz not in usable_ids:
+            st, why = end_reason({tz})
+            return st, f"original touched zone {tz} ended: {why}"
+        if not allow_exh and exh_at.get(tz) is not None and exh_at[tz] <= t_open:
+            return "EXPIRED", (f"original touched zone {tz} became EXHAUSTED (max_retests visits) before the entry: no "
+                               "executable entry anchor (setup.exhausted_entry_anchor is off)")
+        return None
+
+    def end_t2(inst, st, why, t_open):
+        _go(inst, st, t_open, why)
+        if st == "INVALIDATED":
+            inst["invalidation"] = {"reason": why, "time_raw": t_open}
+        tz_ended.append(inst)
+
     def remap(t_open, close_j):
         """Follow every instance to the group holding most of its zones; end live ones whose zones all ended;
         on a merge the older live setup of a type keeps the group."""
+        usable_ids = set().union(*[g["ids"] for g in groups]) if groups else set()
+        for inst in all2:
+            r = tz_ineligible(inst, t_open, usable_ids)
+            if r:
+                end_t2(inst, r[0], r[1], t_open)
         for coll, live in ((all2, live2), (all1, live1)):
             for inst in coll:
                 lin = inst["lineage"]
@@ -565,7 +674,17 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
                     iv = _iv(zones_by_id[zid])
                     zst[zid] = {"armed": departure_atr(d, W.o[j], iv[1] if d == 1 else iv[0], atr) >= q["rearm_atr"],
                                 "touched": zid in pre_window}       # unknown freshness counts as touched
-        ended_now: list[dict] = []
+        ended_now: list[dict] = tz_ended[:]
+        tz_ended.clear()
+        if not allow_exh:
+            for inst in live2:
+                tz = inst.get("touched_zone_id")
+                if inst["state"] not in TERMINAL and tz and exh_at.get(tz) is not None and exh_at[tz] <= t_open:
+                    r = tz_ineligible(inst, t_open, {tz})
+                    if r:
+                        end_t2(inst, r[0], r[1], t_open)
+            ended_now += tz_ended
+            tz_ended.clear()
         regroup = False
         for g in groups:
             edge = g["touch_edge"]
@@ -633,7 +752,13 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
                 continue
             ended_here = False                          # a candle that ends a setup cannot also open the next one
             if inst2 is not None and inst2["state"] not in TERMINAL:
-                if distinct:
+                tz = inst2.get("touched_zone_id")
+                if tz:
+                    ztz = _iv(zones_by_id[tz])
+                    tz_touch = ((W.l[j] <= ztz[1]) if d == 1 else (W.h[j] >= ztz[0])) and zst[tz]["armed"]
+                else:
+                    tz_touch = distinct
+                if tz_touch:                             # a later distinct touch of the ORIGINAL zone only
                     inst2["touch_times_raw"].append(t_open)
                     inst2["distinct_touch_count"] += 1
                 if inst2["state"] in CONFIRMED_FAMILY:
@@ -649,7 +774,13 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
                     else:
                         _confirmed_step(inst2, W, j, close_j, atr, q, contra, None)
                 if inst2["state"] == "TAPPED":
-                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, g, d, struct_ev, m1_ev, struct, stf, contra)
+                    geo2 = _t2_geometry(tz, g, zones_by_id, d, close_j, exh_at, allow_exh,
+                                        inst2.get("member_zone_ids")) if tz else g
+                    if tz:
+                        inst2["reference_range"] = _freeze(geo2, d)
+                        inst2["reference_range"]["basis"] = geo2["basis"].replace("frozen at confirmation",
+                                                                                  "not frozen until confirmation")
+                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, geo2, d, struct_ev, m1_ev, struct, stf, contra)
                 if inst2["state"] in TERMINAL:
                     ended_now.append(inst2)
                 ended_here = inst2["state"] == "CONSUMED"
@@ -665,10 +796,15 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
                 reg = _region(g)
                 block = next((L for L in ledger if (not L["rearmed"] or t_open < (L.get("until") or 0))
                               and _overlap(L["region"], reg)), None)
+                tz = g["edge_zone"]
                 if block is not None:
                     res["rearm_blocks"].append({"time_raw": t_open, "group_id": _group_id(side, g["ids"]),
                                                 "blocked_by": block["setup_id"], "reason": "no re-arm since the previous "
                                                 "setup in this range ended (price has not closed >= rearm_atr away)"})
+                elif not allow_exh and exh_at.get(tz) is not None and exh_at[tz] <= t_open:
+                    res.setdefault("exhausted_touch_skips", []).append(
+                        {"time_raw": t_open, "zone_id": tz, "group_id": _group_id(side, g["ids"]),
+                         "reason": "touched zone already EXHAUSTED: not an executable type-2 entry anchor"})
                 else:
                     inst2 = _new_instance("SND_CONFIRMED_PULLBACK", side, d, [g["member_ids"], t_open],
                                           {"zone_id": g["anchor_id"], "member_zone_ids": g["member_ids"],
@@ -683,10 +819,16 @@ def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int,
                     inst2["expiry_time_raw"] = t_open + int(q["tapped_valid_minutes"]) * 60
                     inst2["region"] = list(reg)
                     inst2["touch_edge_at_first_touch"] = g["touch_edge"]
+                    inst2["touched_zone_id"] = tz
+                    inst2["touched_zone_range"] = list(_iv(zones_by_id[tz]))
                     inst2["lineage"], inst2["_gkey"] = set(g["ids"]), g["key"]
                     all2.append(inst2)
                     live2.append(inst2)
-                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, g, d, struct_ev, m1_ev, struct, stf, contra)
+                    geo2 = _t2_geometry(tz, g, zones_by_id, d, close_j, exh_at, allow_exh, g["member_ids"])
+                    inst2["reference_range"] = _freeze(geo2, d)
+                    inst2["reference_range"]["basis"] = geo2["basis"].replace("frozen at confirmation",
+                                                                              "not frozen until confirmation")
+                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, geo2, d, struct_ev, m1_ev, struct, stf, contra)
                     if inst2["state"] in TERMINAL:
                         ended_now.append(inst2)
         # ---------------- end of candle: ledger, per-zone touch / re-arm
@@ -832,6 +974,8 @@ def _tapped_step(inst, W, j, t_open, close_j, atr, q, geo, d, struct_ev, m1_ev, 
 
 
 def _finalise(inst, T):
+    if (inst.get("entry_range") or {}).get("exhausted_zone_ids"):
+        inst["exhausted_entry_anchor"] = True          # experimental behaviour: identifiable in research statistics
     cf = inst.get("confirmation")
     inst["confirmation_age_seconds"] = (T - cf["visible_time_raw"]) if cf else None
     if inst["state"] in CONFIRMED_FAMILY and inst["state"] not in TERMINAL and inst.get("expiry_time_raw") and T > inst["expiry_time_raw"]:

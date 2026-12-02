@@ -168,6 +168,7 @@ setup:                         # Phase 4.1 persistent setup lifecycle (engines/s
   structure_degrees: [external, internal]
   require_reconfirmation: false  # true: a new distinct touch after confirmation requires a new confirmation
   revoke_on_failed_break: true   # a confirming break later REJECTED revokes the confirmation (unless consumed)
+  exhausted_entry_anchor: false  # EXPERIMENTAL, off, not approved: true lets an EXHAUSTED zone anchor / define a Type 2 entry (flagged)
   invalidation_close_atr: 0.10   # M15 close beyond the frozen anchor distal by 0.10 ATR invalidates the setup
   contradiction: M15_SIGNIFICANT_CHOCH   # or M5_CHOCH
   terminal_display_minutes: 60   # consumed / expired / invalidated setups stay visible for this long

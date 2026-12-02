@@ -19,8 +19,9 @@ PRICE AND EXECUTION CONVENTION (Phase 4.1; see docs/execution-costs.md)
   cost share of the stop = (s + slip_entry + slip_sl + commission) / SL distance
 
 ENTRY (setup = persistent setup from engines/setups.py; d = +1 BUY, -1 SELL)
-  entry range       the setup's frozen entry range (group core at confirmation; broken level +/- band for
-                    breakout-retests); before confirmation the current group core is the reference
+  entry range       the setup's frozen entry range (type 2: the original touched zone, intersected with the
+                    eligible zones overlapping it, at confirmation; broken level +/- band for breakout-retests);
+                    before confirmation the range that would be frozen is the reference
   position          classify_position() on the live bid (the same rule the setup walk uses on candle closes):
                     MARKET inside the range or <= entry_dev_atr beyond the near edge; LIMIT at the near edge
                     when departed but within pullback_limit_max_atr; AWAITING_PULLBACK beyond that; CONFIRMED
@@ -258,6 +259,8 @@ def _new_info(setup: dict, res: dict) -> dict:
                 "consumption": {"consumed": False}, "departure": {}, "invalidation": None, "anchor_zone": az}
     d = 1 if inst["side"] == "DEMAND" else -1
     er = inst.get("entry_range")
+    if er is None and inst.get("reference_range"):   # TAPPED type 2: the touched-zone range that would be frozen
+        er = inst["reference_range"]
     if er is None:  # TAPPED (not confirmed yet): reference range = current group core
         lo, hi = g["core"]["low"], g["core"]["high"]
         er = {"low": lo, "high": hi, "near_edge": hi if d == 1 else lo, "far_edge": lo if d == 1 else hi,
@@ -663,7 +666,8 @@ def build_plan(setup: dict, res: dict, P: dict, sym: dict, cfg: dict, mode: str,
         "setup": {k: info.get(k) for k in ("setup_id", "entry_type", "zone_id", "member_zone_ids", "zone_formation_time_raw",
                                            "zone_available_time_raw", "first_touch_time_raw", "touch_times_raw",
                                            "distinct_touch_count", "confirmation_latency_seconds", "confirmation_age_seconds",
-                                           "departure", "consumption", "revocations", "broken_level", "terminal_reason")},
+                                           "departure", "consumption", "revocations", "broken_level", "terminal_reason",
+                                           "touched_zone_id", "touched_zone_range", "exhausted_entry_anchor")},
         "zones": {"group": {k: g[k] for k in ("group_id", "side", "envelope", "core", "anchor_zone_id", "member_zone_ids", "timeframes")}
                   if g else None,
                   "anchor_zone": {k: az.get(k) for k in ("zone_id", "pattern", "timeframe", "proximal", "distal", "width_atr",
