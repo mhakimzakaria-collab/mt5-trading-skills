@@ -50,7 +50,7 @@ so it charged SELL plans twice. A1 fixes this. BUY numbers are unchanged from v0
 ## Check categories
 | Category | Binds in | Checks |
 |---|---|---|
-| technical | both modes | INVALID_GEOMETRY, SL_TOO_WIDE_FOR_SCALPING, NO_STRUCTURAL_TARGET, GROSS_RR_BELOW_MINIMUM |
+| technical | both modes | INVALID_GEOMETRY, SL_TOO_WIDE_FOR_SCALPING, NO_STRUCTURAL_TARGET, GROSS_RR_BELOW_MINIMUM, DUPLICATE_OPPORTUNITY (multi-type profiles; see snd-setup-lifecycle.md) |
 | execution | **both modes** (new in 4.1) | NO_EXECUTABLE_QUOTE, TRADE_DISABLED / CLOSE_ONLY, SPREAD_SPIKE, SPREAD_ABOVE_PROFILE_GATE (profile C), COST_TOO_HIGH_VS_SL, NET_RR_BELOW_MINIMUM, COMMISSION (NOT_EVALUATED when unknown) |
 | account | ACCOUNT_AWARE only (Market Intelligence lists them as limitations) | ACCOUNT_HALTED, RISK_NOT_DETERMINABLE, MIN_LOT_ABOVE_CONFIG, RISK_ABOVE_CAP, **RISK_WOULD_BREACH_FLOOR**, MARGIN_TOO_HIGH, POSITION_LIMIT, SINGLE_ENTRY_SUPERSEDED |
 | data | both modes | DATA_UNAVAILABLE, DATA_STALE_QUOTE, DATA_STALE_CANDLES |

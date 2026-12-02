@@ -365,6 +365,9 @@ def build_plan(setup: dict, res: dict, P: dict, sym: dict, cfg: dict, mode: str,
     for t in tps:
         t["tp"] = _round(t["tp"], tick, "down" if d == 1 else "up")
     chk("NO_STRUCTURAL_TARGET", "technical", not tps, len(tps))
+    dup = info.get("duplicate_of")
+    chk("DUPLICATE_OPPORTUNITY", "technical", bool(dup), (dup or {}).get("setup_id"), None,
+        detail=(f"same opportunity already entered by {dup['entry_type']} {dup['setup_id']}" if dup else None))
     # ---- executable prices, costs and money
     s = sp_ref or 0.0
     lots_info = normalise_lots(float(risk["fixed_lot"]), spec.get("volume_min") or 0.01, spec.get("volume_step") or 0.01,
@@ -587,6 +590,7 @@ def build_plan(setup: dict, res: dict, P: dict, sym: dict, cfg: dict, mode: str,
     exp_t = info.get("expiry_time_raw")
     return {
         "group_id": gid, "setup_id": info.get("setup_id"), "entry_type": info["entry_type"], "setup_source": info["source"],
+        "duplicate_of": info.get("duplicate_of"),
         "side": info["side"], "direction": direction,
         "direction_hypothesis": setup.get("direction_hypothesis") or ("LONG" if d == 1 else "SHORT"),
         "mode": mode, "setup_state": setup_state, "lifecycle_state": final, "lifecycle_path": lc.path,

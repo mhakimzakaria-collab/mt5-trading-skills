@@ -500,7 +500,11 @@ def analyze(P: Prepared, asof: int | None = None) -> list[dict]:
     zones = []
     for f in detect_formations(P, upto=a):
         lc = lifecycle(P, f, a)
-        zones.append({"formation": public(f), "lifecycle": lc, "score": total_score(f, lc, P.params)})
+        sc = total_score(f, lc, P.params)
+        # score as it was when the zone became usable (fresh, no reactions): a causal input for the setup engine
+        sc["at_confirmation"] = total_score(f, {"retest_count": 0, "status": "ACTIVE_FRESH",
+                                                "reaction_history": {"successes": 0, "failures": 0}}, P.params)["total"]
+        zones.append({"formation": public(f), "lifecycle": lc, "score": sc})
     return zones
 
 

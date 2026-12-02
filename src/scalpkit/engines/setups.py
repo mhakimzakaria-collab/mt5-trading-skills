@@ -296,26 +296,96 @@ def _confirmed_step(inst, W, j, close_j, atr, q, contra, sweep_win, sp_note=None
     return False
 
 
-# --------------------------------------------------------------------------- SND group setups (types 1 and 2)
-def _group_members(g, zones_by_id):
-    ms = [zones_by_id[z] for z in g["member_zone_ids"] if z in zones_by_id]
-    from .zone_groups import _anchor_key
+# --------------------------------------------------------------------------- SND setups (types 1 and 2)
+# Phase 4.1 corrective checkpoint (H-1): setups are reconstructed per SIDE with TIME-CORRECT zone membership.
+# At walk candle j a zone is usable iff its confirmation candle closed at or before j opened and it had not
+# ended yet (its own invalidation / expiry candle closed after j opened; or a setup on it was structurally
+# invalidated). Groups at j are formed from the zones usable at j only (same linking rule as zone_groups), so
+# a zone that expires, is invalidated or appears LATER never changes what happened EARLIER. Setup identity is
+# fixed at the first touch (entry type, side, member zones usable at that touch, touch time) and does not depend
+# on the mutable group id; a setup follows its zones (lineage) across group merges and splits.
+def _zone_span(z: dict, T: int, include_statuses, max_retests: int | None) -> tuple[int, int | None, str | None]:
+    f, lc = z["formation"], z["lifecycle"]
+    sec = TF_SECONDS.get(f.get("timeframe", "M15"), 900)
+    start = int(f["confirmation_time_raw"])
+    end, why = None, None
+    inv = lc.get("invalidation") or {}
+    if inv.get("invalidated") and inv.get("time_raw") is not None:
+        end, why = int(inv["time_raw"]) + sec, inv.get("reason") or "ended"
+    if "EXHAUSTED" not in include_statuses and max_retests:
+        ev = lc.get("events") or []
+        if len(ev) >= max_retests and ev[max_retests - 1].get("visit_time_raw") is not None:
+            te = int(ev[max_retests - 1]["visit_time_raw"]) + sec
+            if end is None or te < end:
+                end, why = te, "exhausted"
+    return start, end, why
 
-    return sorted(ms, key=lambda z: z["formation"]["confirmation_time_raw"]), _anchor_key
+
+def _causal_anchor_key(z):
+    """Anchor choice from information fixed at confirmation (no later freshness / score changes)."""
+    from .zone_groups import TF_RANK
+
+    f, sc = z["formation"], z.get("score") or {}
+    return (-TF_RANK.get(f["timeframe"], 0), -float(sc.get("at_confirmation", sc.get("total", 0.0))),
+            -f["confirmation_time_raw"], f["zone_id"])
+
+
+def _group_id(side: str, ids) -> str:
+    return f"G-{side[0]}-{canonical_hash(sorted(ids))[:10]}"
+
+
+def _groups_of(zs: list[dict], d: int, link_gap_atr: float) -> list[dict]:
+    """Same linking rule as zone_groups.group_zones (union-find on the price gap), for the zones usable now."""
+    from .zone_groups import _gap
+
+    zs = sorted(zs, key=lambda z: z["formation"]["zone_id"])
+    parent = list(range(len(zs)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    ivs = [_iv(z) for z in zs]
+    for i in range(len(zs)):
+        for j in range(i + 1, len(zs)):
+            tol = link_gap_atr * min(zs[i]["formation"]["atr_ref"], zs[j]["formation"]["atr_ref"])
+            if _gap(ivs[i], ivs[j]) <= tol:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    comps: dict[int, list] = {}
+    for i in range(len(zs)):
+        comps.setdefault(find(i), []).append(i)
+    out = []
+    for idx in comps.values():
+        act = [zs[i] for i in idx]
+        iv = [ivs[i] for i in idx]
+        lo, hi = min(a for a, _ in iv), max(b for _, b in iv)
+        c0, c1 = max(a for a, _ in iv), min(b for _, b in iv)
+        anchor = sorted(act, key=_causal_anchor_key)[0]
+        core = (c0, c1) if c0 <= c1 else _iv(anchor)
+        edge = hi if d == 1 else lo
+        ids = sorted(z["formation"]["zone_id"] for z in act)
+        # the zone defining the touch edge (outermost proximal); ties -> causal anchor order
+        edge_zone = sorted([z for z, v in zip(act, iv) if (v[1] if d == 1 else v[0]) == edge], key=_causal_anchor_key)[0]
+        out.append({"key": tuple(ids), "ids": set(ids), "touch_edge": edge, "envelope": (lo, hi), "core": core,
+                    "anchor_id": anchor["formation"]["zone_id"], "anchor_distal": anchor["formation"]["distal"],
+                    "member_ids": ids, "edge_zone": edge_zone["formation"]["zone_id"],
+                    "best_score_at_confirmation": max(float((z.get("score") or {}).get("at_confirmation",
+                                                            (z.get("score") or {}).get("total", 0.0))) for z in act)})
+    return sorted(out, key=lambda g: g["key"])
 
 
 def _active_geometry(members, anchor_key, d, t_open):
+    """Geometry of the given (current) members usable at t_open (used for the as-of-T watch distance)."""
     act = [z for z in members if z["formation"]["confirmation_time_raw"] <= t_open]
     if not act:
         return None
     ivs = [_iv(z) for z in act]
     lo, hi = min(a for a, _ in ivs), max(b for _, b in ivs)
-    c0, c1 = max(a for a, _ in ivs), min(b for _, b in ivs)
-    anchor = sorted(act, key=anchor_key)[0]
-    core = (c0, c1) if c0 <= c1 else _iv(anchor)
-    return {"touch_edge": hi if d == 1 else lo, "envelope": (lo, hi), "core": core,
-            "anchor_id": anchor["formation"]["zone_id"], "anchor_distal": anchor["formation"]["distal"],
-            "member_ids": sorted(z["formation"]["zone_id"] for z in act)}
+    return {"touch_edge": hi if d == 1 else lo, "envelope": (lo, hi)}
 
 
 def _freeze(geo, d):
@@ -333,86 +403,200 @@ def _zone_expiry(members, snd_max_age: dict) -> int | None:
     return max(ex) if ex else None
 
 
-def snd_setups(g: dict, zones_by_id: dict, P: dict, struct: dict, T: int, q: dict, entry_types, snd_max_age: dict,
-               W: _Walk | None = None) -> dict:
-    """Rebuild type-1 / type-2 setups on one zone group. Returns {entry_type: {instances, current, potential}}."""
-    W = W or _Walk(P, q["walk_tf"])
-    out = {}
+def _region(geo) -> tuple[float, float]:
+    return geo["envelope"]
+
+
+def _overlap(a, b) -> bool:
+    return a is not None and b is not None and max(a[0], b[0]) <= min(a[1], b[1])
+
+
+def snd_side_setups(side: str, zones_by_id: dict, P: dict, struct: dict, T: int, q: dict, entry_types,
+                    snd_max_age: dict, W: _Walk, gq: dict, max_retests: int | None = None) -> dict:
+    """Type-1 / type-2 setups of one side, reconstructed with time-correct membership.
+
+    Returns {"t2": [instances], "t1": [instances], "dead": {zone_id: time}, "blocked": [...]} where every
+    instance carries ``lineage`` (zone ids it follows at the end of the walk)."""
+    d = 1 if side == "DEMAND" else -1
+    res = {"t2": [], "t1": [], "dead": {}, "rearm_blocks": []}
     if not W.ok:
-        return out
-    d = 1 if g["side"] == "DEMAND" else -1
-    members, akey = _group_members(g, zones_by_id)
-    if not members:
-        return out
-    avail0 = members[0]["formation"]["confirmation_time_raw"]
-    j0 = bisect.bisect_left(W.t, avail0)
+        return res
+    inc = list(gq.get("include_statuses") or ["ACTIVE_FRESH", "ACTIVE_TESTED", "EXHAUSTED"])
+    link = float(gq.get("link_gap_atr", 0.25))
+    spans = {}
+    for zid, z in zones_by_id.items():
+        if z["formation"]["side"] != side:
+            continue
+        st, en, why = _zone_span(z, T, inc, max_retests)
+        if st > T or (en is not None and en <= st):
+            continue
+        spans[zid] = (st, en, why)
+    if not spans:
+        return res
+    want2 = "SND_CONFIRMED_PULLBACK" in entry_types
+    want1 = "SND_FRESH_FIRST_TOUCH" in entry_types
     contra = _contradictions(struct, d, q["contradiction"])
-    zexp = _zone_expiry(members, snd_max_age)
     stf = q["structure_tf"] if q["structure_tf"] in P else "M5"
     struct_ev = sorted(_structure_events(struct, stf, q["structure_degrees"], d, P), key=lambda e: e["visible_time_raw"]) \
         if "STRUCTURE" in q["confirmations"] else []
     m1_ev = sorted(_structure_events(struct, "M1", ["external", "internal"], d, P), key=lambda e: e["visible_time_raw"]) \
         if "M1_STRUCTURE" in q["confirmations"] and "M1" in P else []
+    events = sorted({st for st, _, _ in spans.values()} | {en for _, en, _ in spans.values() if en is not None})
+    first = min(st for st, _, _ in spans.values())
+    j0 = bisect.bisect_left(W.t, first)
+    # Truncated evidence (rolling live window): zones usable before the first walk candle may already be inside
+    # a touch cycle whose first touch is no longer visible. Arming and touches are tracked from the first walk
+    # candle, but no new setup is opened until one full setup lifetime has been observed in the window, and
+    # zones usable before the window are never treated as fresh. Disclosed in the result.
+    warm_end = None
+    if first < W.t[0]:
+        life = int(q["tapped_valid_minutes"]) + int(q["confirmed_valid_minutes"])
+        warm_end = W.t[0] + life * 60
+        res["history_truncated"] = {"walk_start_time_raw": W.t[0], "earliest_zone_available_time_raw": first,
+                                    "warmup_end_time_raw": warm_end, "warmup_minutes": life,
+                                    "note": "zones older than the walk window: setups are opened only after one full "
+                                            "setup lifetime of observed candles; earlier touch cycles are unknown"}
+    pre_window = {z for z, (st, _, _) in spans.items() if st < W.t[0]}
+    dead: dict[str, int] = {}                     # zone_id -> time a setup on it was structurally invalidated
+    zst: dict[str, dict] = {}                     # per-zone arming / touched-ever, from its first usable candle
+    t1_hosts: set = set()                         # zones that already hosted a fresh-first-touch setup
+    live2: list[dict] = []
+    live1: list[dict] = []
+    all2: list[dict] = []
+    all1: list[dict] = []
+    ledger: list[dict] = []                       # terminal type-2 regions awaiting re-arm
+    groups, gkey_state, prev_close = [], None, None
 
-    want2 = "SND_CONFIRMED_PULLBACK" in entry_types
-    want1 = "SND_FRESH_FIRST_TOUCH" in entry_types
-    inst2, all2 = None, []
-    inst1, all1 = None, []
-    armed, dead, touched_ever = None, False, False
-    prev_close = None
-    fresh_ok = want1 and g.get("best_score", 0) >= q["fresh_min_zone_score"]
+    def usable(t_open):
+        return [zones_by_id[z] for z, (st, en, _) in spans.items()
+                if st <= t_open and (en is None or t_open < en) and (z not in dead or t_open < dead[z])]
+
+    def end_reason(lin):
+        if any(z in dead for z in lin):
+            return "INVALIDATED", "member zones structurally invalidated"
+        whys = {spans[z][2] for z in lin if z in spans and spans[z][2]}
+        if "close_beyond_distal" in whys:
+            return "INVALIDATED", "member zones invalidated (close beyond distal)"
+        return "EXPIRED", "member zones ended (" + ", ".join(sorted(whys or {"ended"})) + ")"
+
+    def remap(t_open, close_j):
+        """Follow every instance to the group holding most of its zones; end live ones whose zones all ended;
+        on a merge the older live setup of a type keeps the group."""
+        for coll, live in ((all2, live2), (all1, live1)):
+            for inst in coll:
+                lin = inst["lineage"]
+                if not lin:
+                    continue
+                best = None
+                for g in groups:
+                    n = len(lin & g["ids"])
+                    if n and (best is None or n > best[0]):
+                        best = (n, g)
+                if best is None:
+                    if inst["state"] not in TERMINAL:
+                        st, why = end_reason(lin)
+                        _go(inst, st, t_open, why)
+                        if st == "INVALIDATED":
+                            inst["invalidation"] = {"reason": why, "time_raw": t_open}
+                    inst["_gkey"] = None              # lineage kept: the as-of-T display maps it to its group
+                    continue
+                g = best[1]
+                if inst.get("_gkey") is not None and inst["_gkey"] != g["key"]:
+                    inst.setdefault("group_changes", []).append({"time_raw": t_open, "group_id": _group_id(side, g["ids"]),
+                                                                 "member_zone_ids": g["member_ids"]})
+                inst["lineage"], inst["_gkey"] = set(g["ids"]), g["key"]
+            by_key: dict = {}
+            for inst in [i for i in live if i["state"] not in TERMINAL and i.get("_gkey") is not None]:
+                by_key.setdefault(inst["_gkey"], []).append(inst)
+            for k, insts in by_key.items():
+                insts.sort(key=lambda i: (i["history"][0]["time_raw"], i["setup_id"]))
+                for loser in insts[1:]:
+                    _go(loser, "EXPIRED", t_open, f"zone groups merged: superseded by the older setup {insts[0]['setup_id']}")
+                    loser["merged_into"] = insts[0]["setup_id"]
+
     for j in range(j0, len(W.t)):
         t_open, close_j = W.t[j], W.t[j] + W.sec
         if close_j > T:
             break
-        geo = _active_geometry(members, akey, d, t_open)
-        if geo is None:
+        k = bisect.bisect_right(events, t_open)
+        sig = (k, len(dead))
+        if sig != gkey_state:
+            zs = usable(t_open)
+            groups = _groups_of(zs, d, link) if zs else []
+            gkey_state = sig
+            remap(t_open, close_j)
+            live2[:] = [i for i in live2 if i["state"] not in TERMINAL]
+            live1[:] = [i for i in live1 if i["state"] not in TERMINAL]
+        if not groups:
+            prev_close = close_j
             continue
+        warming = warm_end is not None and t_open < warm_end
         atr = W.atr_at(close_j)
         if atr is None:
+            prev_close = close_j
             continue
-        edge = geo["touch_edge"]
-        touched = (W.l[j] <= edge) if d == 1 else (W.h[j] >= edge)
-        if armed is None:
-            armed = departure_atr(d, W.o[j], edge, atr) >= q["rearm_atr"]
-        distinct = touched and armed
-        # structural invalidation on M15 closes since the previous walk candle
-        inv_hit = None
-        if prev_close is not None and not dead:
-            anchor_inst = inst2 if inst2 and inst2["anchor"] and inst2["state"] not in TERMINAL else None
-            distal = anchor_inst["anchor"]["distal"] if anchor_inst else geo["anchor_distal"]
-            for (mt, mc, ma) in W.m15_closes_between(prev_close, close_j):
-                if ma == ma and d * (mc - distal) < -q["invalidation_close_atr"] * ma:
-                    inv_hit = (mt, mc, distal)
-                    break
-        prev_close = close_j
-        if inv_hit:
-            dead = True
-            for inst in (inst2, inst1):
-                if inst and inst["state"] not in TERMINAL:
-                    inst["invalidation"] = {"reason": "M15 close beyond the structural anchor", "time_raw": inv_hit[0],
-                                            "close": inv_hit[1], "anchor_distal": inv_hit[2]}
-                    _go(inst, "INVALIDATED", inv_hit[0], f"M15 close {inv_hit[1]} beyond the anchor distal {inv_hit[2]}")
-        # ---------------- type 1: fresh first touch
-        if fresh_ok and not dead and not touched_ever:
-            if inst1 is None:
-                inst1 = _new_instance("SND_FRESH_FIRST_TOUCH", g["side"], d, [geo["member_ids"], avail0],
-                                      {"zone_id": geo["anchor_id"], "member_zone_ids": geo["member_ids"],
-                                       "zone_available_time_raw": avail0}, "POTENTIAL", close_j, "fresh zone available")
-                inst1["entry_range"] = _freeze(geo, d)
-                inst1["anchor"] = {"zone_id": geo["anchor_id"], "distal": geo["anchor_distal"]}
-                inst1["expiry_time_raw"] = zexp
+        for g in groups:                                   # first usable candle of a zone: initial arming
+            for zid in g["member_ids"]:
+                if zid not in zst:
+                    iv = _iv(zones_by_id[zid])
+                    zst[zid] = {"armed": departure_atr(d, W.o[j], iv[1] if d == 1 else iv[0], atr) >= q["rearm_atr"],
+                                "touched": zid in pre_window}       # unknown freshness counts as touched
+        ended_now: list[dict] = []
+        regroup = False
+        for g in groups:
+            edge = g["touch_edge"]
+            touched = (W.l[j] <= edge) if d == 1 else (W.h[j] >= edge)
+            distinct = touched and zst[g["edge_zone"]]["armed"]
+            inst2 = next((i for i in live2 if i["state"] not in TERMINAL and i.get("_gkey") == g["key"]), None)
+            inst1 = next((i for i in live1 if i["state"] not in TERMINAL and i.get("_gkey") == g["key"]), None)
+            # structural invalidation on M15 closes since the previous walk candle
+            inv_hit = None
+            g_dead = any(z in dead for z in g["ids"])
+            if prev_close is not None and not g_dead:
+                distal = inst2["anchor"]["distal"] if inst2 and inst2.get("anchor") else g["anchor_distal"]
+                for (mt, mc, ma) in W.m15_closes_between(prev_close, close_j):
+                    if ma == ma and d * (mc - distal) < -q["invalidation_close_atr"] * ma:
+                        inv_hit = (mt, mc, distal)
+                        break
+            if inv_hit:
+                g_dead = True
+                regroup = True
+                for zid in g["ids"]:
+                    dead.setdefault(zid, inv_hit[0])
+                for inst in (inst2, inst1):
+                    if inst and inst["state"] not in TERMINAL:
+                        inst["invalidation"] = {"reason": "M15 close beyond the structural anchor", "time_raw": inv_hit[0],
+                                                "close": inv_hit[1], "anchor_distal": inv_hit[2]}
+                        _go(inst, "INVALIDATED", inv_hit[0], f"M15 close {inv_hit[1]} beyond the anchor distal {inv_hit[2]}")
+                        ended_now.append(inst)
+            # ---------------- type 1: fresh first touch
+            fresh = want1 and not g_dead and not any(zst[z]["touched"] for z in g["ids"])
+            if inst1 is None and fresh and not warming and not (g["ids"] & t1_hosts) \
+                    and g["best_score_at_confirmation"] >= q["fresh_min_zone_score"]:
+                avail0 = min(spans[z][0] for z in g["ids"])
+                inst1 = _new_instance("SND_FRESH_FIRST_TOUCH", side, d, [g["member_ids"], avail0],
+                                      {"zone_id": g["anchor_id"], "member_zone_ids": g["member_ids"],
+                                       "group_id": _group_id(side, g["ids"]), "zone_available_time_raw": avail0,
+                                       "first_touch_time_raw": None}, "POTENTIAL", close_j, "fresh zone available")
+                inst1["entry_range"] = _freeze(g, d)
+                inst1["anchor"] = {"zone_id": g["anchor_id"], "distal": g["anchor_distal"]}
+                inst1["expiry_time_raw"] = _zone_expiry([zones_by_id[z] for z in g["ids"]], snd_max_age)
+                inst1["region"] = list(_region(g))
+                inst1["lineage"], inst1["_gkey"] = set(g["ids"]), g["key"]
+                t1_hosts |= g["ids"]
                 all1.append(inst1)
-            if inst1["state"] not in TERMINAL:
+                live1.append(inst1)
+            if inst1 is not None and inst1["state"] not in TERMINAL:
                 if touched:
+                    inst1["first_touch_time_raw"] = t_open
                     if inst1["order"] == "LIMIT":
                         inst1["consumption"] = {"consumed": True, "time_raw": t_open, "order": "LIMIT",
                                                 "price_chart": inst1["order_price"], "basis": "first touch filled the pending limit"}
                         _go(inst1, "CONSUMED", t_open, "first touch filled the pending fresh-zone limit")
                     else:
                         _go(inst1, "EXPIRED", close_j, "first touch happened without a pending order")
-                elif zexp is not None and close_j > zexp:
-                    _go(inst1, "EXPIRED", zexp, "zone expired before the first touch")
+                elif inst1["expiry_time_raw"] is not None and close_j > inst1["expiry_time_raw"]:
+                    _go(inst1, "EXPIRED", inst1["expiry_time_raw"], "zone expired before the first touch")
                 else:
                     dep = departure_atr(d, W.c[j], inst1["entry_range"]["near_edge"], atr)
                     if 0 < dep <= q["fresh_limit_max_atr"]:
@@ -420,17 +604,15 @@ def snd_setups(g: dict, zones_by_id: dict, P: dict, struct: dict, T: int, q: dic
                             "LIMIT", inst1["entry_range"]["near_edge"])
                     else:
                         _go(inst1, "POTENTIAL", close_j, "fresh zone; price not within the fresh-limit distance")
-        if touched:
-            touched_ever = True
-        # ---------------- type 2: confirmed second-touch pullback
-        if want2:
+            # ---------------- type 2: confirmed second-touch pullback
+            if not want2:
+                continue
             ended_here = False                          # a candle that ends a setup cannot also open the next one
             if inst2 is not None and inst2["state"] not in TERMINAL:
                 if distinct:
                     inst2["touch_times_raw"].append(t_open)
                     inst2["distinct_touch_count"] += 1
-                st = inst2["state"]
-                if st in CONFIRMED_FAMILY:
+                if inst2["state"] in CONFIRMED_FAMILY:
                     cf = inst2["confirmation"]
                     if cf.get("revoke_time_raw") and cf["revoke_time_raw"] <= close_j and q["revoke_on_failed_break"]:
                         inst2["revocations"].append({**cf, "revoked_at": cf["revoke_time_raw"]})
@@ -443,42 +625,131 @@ def snd_setups(g: dict, zones_by_id: dict, P: dict, struct: dict, T: int, q: dic
                     else:
                         _confirmed_step(inst2, W, j, close_j, atr, q, contra, None)
                 if inst2["state"] == "TAPPED":
-                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, geo, d, struct_ev, m1_ev, struct, stf, contra)
+                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, g, d, struct_ev, m1_ev, struct, stf, contra)
+                if inst2["state"] in TERMINAL:
+                    ended_now.append(inst2)
                 ended_here = inst2["state"] == "CONSUMED"
-            if (inst2 is None or inst2["state"] in TERMINAL) and distinct and not dead and not ended_here:
-                ident = [geo["member_ids"], t_open]
-                inst2 = _new_instance("SND_CONFIRMED_PULLBACK", g["side"], d, ident,
-                                      {"zone_id": geo["anchor_id"], "member_zone_ids": geo["member_ids"],
-                                       "group_id": g["group_id"], "zone_available_time_raw": avail0,
-                                       "zone_formation_time_raw": (zones_by_id[geo["anchor_id"]]["formation"].get("formation_time_raw")),
-                                       "first_touch_time_raw": t_open},
-                                      "TAPPED", t_open, "first distinct touch of the zone group")
-                inst2["touch_times_raw"].append(t_open)
-                inst2["distinct_touch_count"] = 1
-                inst2["anchor"] = {"zone_id": geo["anchor_id"], "distal": geo["anchor_distal"]}
-                inst2["expiry_time_raw"] = t_open + int(q["tapped_valid_minutes"]) * 60
-                all2.append(inst2)
-                _tapped_step(inst2, W, j, t_open, close_j, atr, q, geo, d, struct_ev, m1_ev, struct, stf, contra)
-        if touched:
-            armed = False
-        if departure_atr(d, W.c[j], edge, atr) >= q["rearm_atr"]:
-            armed = True
-    # current price (last close) relative to the group for POTENTIAL / watch decisions
-    last_geo = _active_geometry(members, akey, d, T)
+            if (inst2 is None or inst2["state"] in TERMINAL) and distinct and not g_dead and not ended_here and warming:
+                res.setdefault("warmup_skipped_touches", []).append({"time_raw": t_open, "group_id": _group_id(side, g["ids"])})
+                # an unseen touch cycle may be running here: block the region for one full setup lifetime, then
+                # require a re-arm (conservative; never opens a setup the full history would not have)
+                reg = list(_region(g))
+                ledger.append({"setup_id": "UNKNOWN_CYCLE", "region": reg, "edge": reg[1] if d == 1 else reg[0],
+                               "end_time_raw": t_open, "until": t_open + (warm_end - W.t[0]), "rearmed": False,
+                               "state": "UNKNOWN"})
+            elif (inst2 is None or inst2["state"] in TERMINAL) and distinct and not g_dead and not ended_here:
+                reg = _region(g)
+                block = next((L for L in ledger if (not L["rearmed"] or t_open < (L.get("until") or 0))
+                              and _overlap(L["region"], reg)), None)
+                if block is not None:
+                    res["rearm_blocks"].append({"time_raw": t_open, "group_id": _group_id(side, g["ids"]),
+                                                "blocked_by": block["setup_id"], "reason": "no re-arm since the previous "
+                                                "setup in this range ended (price has not closed >= rearm_atr away)"})
+                else:
+                    inst2 = _new_instance("SND_CONFIRMED_PULLBACK", side, d, [g["member_ids"], t_open],
+                                          {"zone_id": g["anchor_id"], "member_zone_ids": g["member_ids"],
+                                           "group_id": _group_id(side, g["ids"]), "zone_available_time_raw":
+                                           min(spans[z][0] for z in g["ids"]),
+                                           "zone_formation_time_raw": zones_by_id[g["anchor_id"]]["formation"].get("formation_time_raw"),
+                                           "first_touch_time_raw": t_open},
+                                          "TAPPED", t_open, "first distinct touch of the zone group")
+                    inst2["touch_times_raw"].append(t_open)
+                    inst2["distinct_touch_count"] = 1
+                    inst2["anchor"] = {"zone_id": g["anchor_id"], "distal": g["anchor_distal"]}
+                    inst2["expiry_time_raw"] = t_open + int(q["tapped_valid_minutes"]) * 60
+                    inst2["region"] = list(reg)
+                    inst2["touch_edge_at_first_touch"] = g["touch_edge"]
+                    inst2["lineage"], inst2["_gkey"] = set(g["ids"]), g["key"]
+                    all2.append(inst2)
+                    live2.append(inst2)
+                    _tapped_step(inst2, W, j, t_open, close_j, atr, q, g, d, struct_ev, m1_ev, struct, stf, contra)
+                    if inst2["state"] in TERMINAL:
+                        ended_now.append(inst2)
+        # ---------------- end of candle: ledger, per-zone touch / re-arm
+        for L in ledger:
+            if not L["rearmed"] and close_j > (L.get("until") or 0) and departure_atr(d, W.c[j], L["edge"], atr) >= q["rearm_atr"]:
+                L["rearmed"], L["rearm_time_raw"] = True, close_j
+        for inst in ended_now:
+            if inst["entry_type"] == "SND_CONFIRMED_PULLBACK" and inst.get("region"):
+                reg = list(inst["region"])
+                er = inst.get("entry_range")
+                if er:
+                    reg = [min(reg[0], er["low"]), max(reg[1], er["high"])]
+                edge = reg[1] if d == 1 else reg[0]
+                L = {"setup_id": inst["setup_id"], "region": reg, "edge": edge, "end_time_raw": inst["state_time_raw"],
+                     "rearmed": departure_atr(d, W.c[j], edge, atr) >= q["rearm_atr"], "state": inst["state"]}
+                ledger.append(L)
+        for g in groups:
+            for zid in g["member_ids"]:
+                iv = _iv(zones_by_id[zid])
+                prox = iv[1] if d == 1 else iv[0]
+                if (W.l[j] <= prox) if d == 1 else (W.h[j] >= prox):
+                    zst[zid]["armed"], zst[zid]["touched"] = False, True
+                if departure_atr(d, W.c[j], prox, atr) >= q["rearm_atr"]:
+                    zst[zid]["armed"] = True
+        live2[:] = [i for i in live2 if i["state"] not in TERMINAL]
+        live1[:] = [i for i in live1 if i["state"] not in TERMINAL]
+        if regroup:
+            gkey_state = None
+        prev_close = close_j
+    res.update(t2=all2, t1=all1, dead=dead, ledger=ledger)
+    return res
+
+
+def snd_setups_all(groups: list[dict], zones_by_id: dict, P: dict, struct: dict, T: int, q: dict, entry_types,
+                   snd_max_age: dict, W: _Walk, gq: dict, max_retests: int | None = None) -> dict:
+    """Per current group (as of T): {entry_type: {instances, current, potential, ...}} built from the side walks."""
+    out: dict = {}
+    if not W.ok:
+        return out
     atr_T = W.atr_at(T)
-    dist = None
     jT = bisect.bisect_right(W.t, T - W.sec) - 1          # last walk candle closed at or before T
-    if last_geo and atr_T and jT >= 0:
-        dist = departure_atr(d, W.c[jT], last_geo["touch_edge"], atr_T)
-    potential = (not dead) and dist is not None and 0 < dist <= q["watch_atr"]
-    for et, insts in (("SND_CONFIRMED_PULLBACK", all2), ("SND_FRESH_FIRST_TOUCH", all1)):
-        if et in entry_types:
+    sides = {}
+    for side in ("DEMAND", "SUPPLY"):
+        if any(g["side"] == side for g in groups):
+            sides[side] = snd_side_setups(side, zones_by_id, P, struct, T, q, entry_types, snd_max_age, W, gq, max_retests)
+    for g in groups:
+        side = g["side"]
+        d = 1 if side == "DEMAND" else -1
+        S = sides.get(side) or {"t2": [], "t1": [], "dead": {}}
+        ids = set(g["member_zone_ids"])
+        members = [zones_by_id[z] for z in g["member_zone_ids"] if z in zones_by_id]
+        geo = _active_geometry(members, None, d, T)
+        dist = departure_atr(d, W.c[jT], geo["touch_edge"], atr_T) if (geo and atr_T and jT >= 0) else None
+        dead = any(z in S["dead"] for z in ids)
+        potential = (not dead) and dist is not None and 0 < dist <= q["watch_atr"]
+        zexp = _zone_expiry(members, snd_max_age)
+        res = {}
+        for et, insts in (("SND_CONFIRMED_PULLBACK", S["t2"]), ("SND_FRESH_FIRST_TOUCH", S["t1"])):
+            if et not in entry_types:
+                continue
+            mine = []
             for i in insts:
+                lin = i.get("lineage") or set()
+                if not lin:
+                    continue
+                # the current group holding most of the instance's zones (ties: lowest group id)
+                cands = sorted(((-len(lin & set(x["member_zone_ids"])), x["group_id"]) for x in groups if x["side"] == side))
+                if cands and cands[0][0] < 0 and cands[0][1] == g["group_id"]:
+                    mine.append(i)
+            for i in mine:
                 _finalise(i, T)
-            out[et] = {"instances": insts, "current": _current(insts, T, q), "potential": potential,
+                i["current_group_id"] = g["group_id"]
+            res[et] = {"instances": mine, "current": _current(mine, T, q), "potential": potential,
                        "distance_atr": None if dist is None else round(dist, 4), "zone_dead": dead,
-                       "potential_expiry_time_raw": zexp}
+                       "potential_expiry_time_raw": zexp, "history_truncated": S.get("history_truncated")}
+        out[g["group_id"]] = res
     return out
+
+
+def snd_setups(g: dict, zones_by_id: dict, P: dict, struct: dict, T: int, q: dict, entry_types, snd_max_age: dict,
+               W: _Walk | None = None, group_params: dict | None = None, max_retests: int | None = None) -> dict:
+    """Setups of one current group (convenience wrapper over the time-correct side walk)."""
+    from .zone_groups import DEFAULTS as GDEF
+
+    W = W or _Walk(P, q["walk_tf"])
+    gq = {**GDEF, **(group_params or {})}
+    return snd_setups_all([g], zones_by_id, P, struct, T, q, entry_types, snd_max_age, W, gq, max_retests).get(g["group_id"], {})
 
 
 def _tapped_step(inst, W, j, t_open, close_j, atr, q, geo, d, struct_ev, m1_ev, struct, stf, contra):
@@ -635,9 +906,64 @@ def retest_setups(P: dict, struct: dict, T: int, q: dict, W: _Walk | None = None
     return out
 
 
+# --------------------------------------------------------------------------- cross-type de-duplication (M-2)
+ENTRY_TYPE_PRIORITY = ("SND_CONFIRMED_PULLBACK", "BREAKOUT_RETEST", "SND_FRESH_FIRST_TOUCH")
+
+
+def _cycle_start(inst) -> int | None:
+    if inst["entry_type"] == "SND_CONFIRMED_PULLBACK":
+        return inst.get("first_touch_time_raw")
+    if inst["entry_type"] == "BREAKOUT_RETEST":
+        return (inst.get("confirmation") or {}).get("visible_time_raw")
+    return inst["history"][0]["time_raw"]
+
+
+def _inst_region(inst):
+    er = inst.get("entry_range")
+    reg = inst.get("region")
+    if er and reg:
+        return (min(er["low"], reg[0]), max(er["high"], reg[1]))
+    if er:
+        return (er["low"], er["high"])
+    return tuple(reg) if reg else None
+
+
+def dedupe(instances: list[dict]) -> list[dict]:
+    """One underlying opportunity = one executable entry, across entry types (single-entry policy).
+
+    Instance B duplicates instance A when both are on the same side, their price regions overlap, A's entry was
+    consumed at t_A, and B's touch cycle had already started at t_A (B started at or before t_A) without B having
+    been consumed earlier. The earliest consumption wins; simultaneous consumptions are ordered by
+    ENTRY_TYPE_PRIORITY, then setup_id. B keeps its own lifecycle (research statistics stay independent) but is
+    marked ``duplicate_of`` and is never presented as an executable trade. Concurrent ENTRY_READY candidates
+    that are not consumed yet are resolved by the plan-level single-entry rule (highest Current Setup Score)."""
+    cons = sorted([i for i in instances if (i.get("consumption") or {}).get("consumed")],
+                  key=lambda i: (i["consumption"]["time_raw"], ENTRY_TYPE_PRIORITY.index(i["entry_type"]), i["setup_id"]))
+    marks = []
+    for a in cons:
+        if a.get("duplicate_of"):
+            continue
+        ta, ra = a["consumption"]["time_raw"], _inst_region(a)
+        for b in instances:
+            if b is a or b["side"] != a["side"] or b.get("duplicate_of"):
+                continue
+            cs = _cycle_start(b)
+            if cs is None or cs > ta or not _overlap(ra, _inst_region(b)):
+                continue
+            bc = (b.get("consumption") or {})
+            if bc.get("consumed") and (bc["time_raw"], ENTRY_TYPE_PRIORITY.index(b["entry_type"]), b["setup_id"]) < \
+                    (ta, ENTRY_TYPE_PRIORITY.index(a["entry_type"]), a["setup_id"]):
+                continue
+            b["duplicate_of"] = {"setup_id": a["setup_id"], "entry_type": a["entry_type"], "consumed_time_raw": ta,
+                                 "reason": "the same underlying opportunity (overlapping range, same touch cycle) was "
+                                           "already entered by another entry type"}
+            marks.append(b)
+    return marks
+
+
 # --------------------------------------------------------------------------- orchestration
 def build(groups: list[dict], zones_by_id: dict, P: dict, struct: dict, T: int, p: dict | None, entry_types,
-          snd_max_age: dict) -> dict:
+          snd_max_age: dict, group_params: dict | None = None, max_retests: int | None = None) -> dict:
     """All setups as of T. Returns {"by_group": {group_id: {entry_type: ...}}, "retests": [...], "params": q}."""
     q = params(p)
     W = _Walk(P, q["walk_tf"])
@@ -648,9 +974,27 @@ def build(groups: list[dict], zones_by_id: dict, P: dict, struct: dict, T: int, 
         W = _Walk(P, "M5")
     by_group = {}
     if any(et in entry_types for et in ("SND_CONFIRMED_PULLBACK", "SND_FRESH_FIRST_TOUCH")):
-        for g in groups:
-            by_group[g["group_id"]] = snd_setups(g, zones_by_id, P, struct, T, q, entry_types, snd_max_age, W)
+        from .zone_groups import DEFAULTS as GDEF
+
+        gq = {**GDEF, **(group_params or {})}
+        by_group = snd_setups_all(groups, zones_by_id, P, struct, T, q, entry_types, snd_max_age, W, gq, max_retests)
+        trunc = [et.get("history_truncated") for by in by_group.values() for et in by.values() if et.get("history_truncated")]
+        if trunc:
+            w = min(t["warmup_end_time_raw"] for t in trunc)
+            walk_note = ((walk_note + "; ") if walk_note else "") + (
+                "walk window starts after older zones became usable: earlier touch cycles are unknown; new setups "
+                f"open only after the evidence warm-up ({'complete' if T >= w else 'IN PROGRESS'} at T)")
     retests = retest_setups(P, struct, T, q, W) if "BREAKOUT_RETEST" in entry_types else []
+    if len(entry_types) > 1:
+        seen, pool = set(), []
+        for by_type in by_group.values():
+            for et in by_type.values():
+                for i in et["instances"]:
+                    if id(i) not in seen:
+                        seen.add(id(i))
+                        pool.append(i)
+        pool += [i for i in retests if id(i) not in seen]
+        dedupe(pool)
     return {"by_group": by_group, "retests": retests, "params": q, "entry_types": list(entry_types),
             "note": NOTE + (f" {walk_note}." if walk_note else ""), "walk_tf": q["walk_tf"], "walk_note": walk_note}
 
@@ -659,4 +1003,7 @@ def public(inst: dict | None) -> dict | None:
     """Instance without bulky internals (history kept: it is the evidence trail)."""
     if inst is None:
         return None
-    return {k: v for k, v in inst.items() if k not in ("d",)}
+    out = {k: v for k, v in inst.items() if k not in ("d", "lineage") and not k.startswith("_")}
+    if "lineage" in inst:
+        out["lineage_zone_ids"] = sorted(inst["lineage"])
+    return out

@@ -85,7 +85,9 @@ def _light(p: dict) -> dict:
             "tps": ex.get("tp_order_prices") or [], "tp_names": [t["name"] for t in tgts],
             "expiry_time_raw": p.get("expiry_time_raw"), "lots": (p.get("money") or {}).get("lots"),
             "zone_tf": ((p.get("zones") or {}).get("anchor_zone") or {}).get("timeframe"),
-            "score": (p.get("score") or {}).get("total"), "trade_eligibility": p.get("trade_eligibility")}
+            "score": (p.get("score") or {}).get("total"), "trade_eligibility": p.get("trade_eligibility"),
+            "superseded_by": p.get("single_entry_superseded_by"),
+            "duplicate_of": (p.get("duplicate_of") or {}).get("setup_id")}
 
 
 # ----------------------------------------------------------------------------- worker

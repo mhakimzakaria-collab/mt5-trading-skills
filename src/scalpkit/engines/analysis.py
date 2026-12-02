@@ -191,7 +191,8 @@ def run_symbol(canonical: str, frames: dict[str, pd.DataFrame], cfg: dict, quote
     all_levels = levels + daily + sess["levels"]
     entry_types = list(eng.get("entry_types") or ["SND_CONFIRMED_PULLBACK"])
     snd_age = {**snd.DEFAULT_PARAMS["max_age_bars"], **(snd_p.get("max_age_bars") or {})}
-    S = setups.build(grouped["groups"], zones_by_id, P, struct, T, eng.get("setup"), entry_types, snd_age)
+    S = setups.build(grouped["groups"], zones_by_id, P, struct, T, eng.get("setup"), entry_types, snd_age,
+                     group_params=gp, max_retests=snd.merged_params(snd_p)["max_retests"])
     confirmations = {}
     for gid, by_type in S["by_group"].items():
         cur = (by_type.get("SND_CONFIRMED_PULLBACK") or {}).get("current")

@@ -63,6 +63,8 @@ def signals(rep: dict) -> list[dict]:
                 continue
             if aware and p.get("trade_eligibility") != "ELIGIBLE":
                 continue
+            if p.get("superseded_by") or p.get("duplicate_of"):
+                continue          # single-entry rule: one executable trade per underlying opportunity (M-2)
             key = (s["symbol"], p["setup_id"])
             if key in seen:
                 continue

@@ -1,6 +1,7 @@
 # SND setup lifecycle (Phase 4.1)
 
-Source: `src/scalpkit/engines/setups.py`. Tests: `tests/test_phase41_lifecycle.py`.
+Source: `src/scalpkit/engines/setups.py`. Tests: `tests/test_phase41_lifecycle.py`,
+`tests/test_phase41_corrective_lifecycle.py` (membership changes, rolling windows, cross-type duplicates).
 
 ## Model
 A setup is reconstructed **from closed candles only**. The engine walks the walk timeframe (M5 by default;
@@ -46,11 +47,66 @@ The trade plan (`decision/plan.py`) adds plan-level states at the analysis time 
 `CONFIRMED_PRICE_DEPARTED` was terminal. That destroyed the confirmation exactly when the pullback was
 forming, which was the root cause of the second-touch reset (assessment §3).
 
+## Time-correct zone membership and setup identity (corrective checkpoint, H-1)
+Before the corrective checkpoint, the walk used the zone group **as it exists at T**. When a member zone later
+expired or was invalidated, or a zone joined, the whole history was rebuilt with the new membership: a
+CONSUMED setup could disappear and its entry candle could be read as a new first touch. That allowed a second
+entry on the same move. The walk is now done **per side, with the membership that was true at each candle**:
+
+- A zone is **usable** at walk candle j when its confirmation candle closed at or before j opened and it has
+  not **ended** yet. A zone ends when its own invalidation or expiry candle closes (zone engine), or when a
+  setup on it is structurally invalidated. A zone that appears later is not used earlier, and a zone that ends
+  later is still used before it ends.
+- At every candle, the usable zones are grouped with the same linking rule as `zone_groups` (`link_gap_atr`).
+  The anchor is chosen only from information fixed at confirmation: timeframe rank, the zone score at
+  confirmation (`score.at_confirmation`), confirmation time, and zone ID.
+- **Setup identity is separate from the mutable group ID.** `setup_id` = hash(entry type, side, zones usable
+  at the first touch, first-touch time). A setup **follows its zones** (`lineage_zone_ids`) across group
+  changes; `group_changes` records each change. At T it is shown on the current group that holds most of its
+  zones (`current_group_id`).
+  - **Split:** the setup stays with the part holding most of its zones.
+  - **Merge:** when two live setups of one type end up in the same group, the older one keeps it and the
+    other ends as EXPIRED with `merged_into`.
+  - **All zones ended:** a live setup becomes INVALIDATED (a zone failed) or EXPIRED (zones expired).
+- **Re-arm ledger.** When a type-2 setup ends (consumed, expired or invalidated), its price region is recorded.
+  A new setup whose group overlaps that region is opened only after a close at least `rearm_atr` beyond the
+  region's near edge. That close is new market evidence. A changed group ID, or a new zone appearing in the
+  consumed range, is not enough (`rearm_blocks` lists the refusals). This is **not** a ban on the zone: after a
+  genuine re-arm, a new first touch starts a new setup with a new ID.
+- **Truncated evidence (rolling live windows).** If zones were usable before the first walk candle (the usual
+  live case: H1 zones are older than the 500-candle M5 window), a touch cycle may have started out of view.
+  Arming and touches are tracked from the first walk candle. No new setup opens until one full setup lifetime
+  (`tapped_valid_minutes` + `confirmed_valid_minutes`) has been observed. A touch seen during that warm-up
+  blocks its region, as an unknown cycle, for one lifetime, and then a re-arm is needed. Zones older than the
+  window are never treated as fresh (type 1). The result discloses the truncation in `history_truncated` and
+  in the lifecycle note. A live M5 window (500 candles, 41.7 h) is far longer than the warm-up (4 h for A1).
+
+### Cross-type de-duplication (M-2)
+When several entry types are enabled (profiles B and C), one underlying opportunity can qualify under two
+types. For example, a fresh first-touch limit fills on the same touch that starts the confirmed-pullback cycle.
+`setups.dedupe` marks the later one `duplicate_of` when all of these hold:
+
+- the two setups are on the same side;
+- their price regions overlap;
+- the other setup's entry was consumed while this one's touch cycle had already started.
+
+The rules for the outcome:
+
+- The earliest consumption wins. Simultaneous consumptions are ordered by `ENTRY_TYPE_PRIORITY`
+  (SND_CONFIRMED_PULLBACK, BREAKOUT_RETEST, SND_FRESH_FIRST_TOUCH), then by `setup_id`.
+- The duplicate keeps its own lifecycle, so per-type research statistics stay independent.
+- The plan fails the technical check `DUPLICATE_OPPORTUNITY`, so a duplicate is never ENTRY_READY. Replay
+  signals skip it, so it never produces a second simulated fill.
+- Concurrent ENTRY_READY candidates that are not yet consumed are resolved by the existing single-entry rule
+  (highest Current Setup Score; `SINGLE_ENTRY_SUPERSEDED`). Replay signals also skip superseded plans.
+- Profile A1 enables a single entry type and is unaffected.
+
 ## Distinct touches
 A touch is a walk candle reaching the near edge (DEMAND: low ≤ edge; SUPPLY: high ≥ edge). It counts as
-**distinct** only while the setup is **armed**:
+**distinct** only while the zone defining that edge (the outermost usable member) is **armed**. Arming is
+tracked per zone, so it survives group changes:
 
-- The walk starts armed if the first usable candle opens at least `rearm_atr` (0.5 × ATR(M15)) away from the edge.
+- A zone starts armed if its first usable candle opens at least `rearm_atr` (0.5 × ATR(M15)) away from its edge.
 - Any touch disarms it.
 - A later close at least `rearm_atr` beyond the edge re-arms it.
 
@@ -59,8 +115,10 @@ touches never extend the expiry.
 
 ## Tracked fields (per setup)
 - Identity and zone:
-  - `setup_id` (stable hash of entry type, side, member zones and first-touch time)
-  - `entry_type`, `zone_id`, `member_zone_ids`, `group_id`
+  - `setup_id` (stable hash of entry type, side, member zones usable at the first touch and first-touch time)
+  - `entry_type`, `zone_id`, `member_zone_ids`, `group_id` (the group at the first touch)
+  - `lineage_zone_ids`, `current_group_id`, `group_changes`, `region` (first-touch envelope)
+  - `duplicate_of` / `merged_into` when applicable
   - `zone_formation_time_raw`, `zone_available_time_raw`
 - Touches:
   - `first_touch_time_raw`, `touch_times_raw`, `distinct_touch_count`
@@ -84,7 +142,7 @@ touches never extend the expiry.
 - **Consumption**: an order presented at a close is filled on the next walk candle. MARKET fills at its open.
   LIMIT fills if the candle reaches the near edge. The candle that consumes a setup cannot also start the next one.
 - **Invalidation**: an M15 close beyond the frozen anchor distal by `invalidation_close_atr` (0.1 ATR)
-  invalidates the setup, and the zone group is dead for new setups. A contradictory event (an accepted
+  invalidates the setup, and the zones of that group end (they host no new setups). A contradictory event (an accepted
   significant opposite M15 CHoCH; any opposite M5 CHoCH for profile C) after the confirmation invalidates the
   setup but not the zone.
 - **Expiry**:
