@@ -21,26 +21,38 @@ def render_text(summary: dict) -> str:
            f"({summary['risk_scenario']}) | news {summary['news_status']}",
            f"plans {t['plans']} | technically valid {t['technically_valid']} | entry-ready {t['entry_ready']} | "
            f"account-eligible {t['account_eligible']} | states {t['by_state']}",
+           f"profile {summary.get('profile')} | entry types {', '.join(summary.get('entry_types') or [])}"
+           + (" | EXPERIMENTAL" if summary.get("profile_experimental") else ""),
            f"account: {json.dumps(summary['account'])}", DISCLAIMER, ""]
     for s in summary["symbols"]:
+        dg = s.get("diagnostics") or {}
         if s.get("status") != "OK":
-            out.append(f"{s['canonical']:<7} {s.get('status')}  -> NO TRADE")
+            out.append(f"{s['canonical']:<7} {s.get('status')}  -> NO TRADE" + (f" | {dg['explanation']}" if dg else ""))
             continue
         out.append(f"{s['canonical']:<7} ({s['broker_symbol']})  bid {s['bid']} ask {s['ask']} spread {s['spread_points']} pts | "
                    f"MTF {s['mtf']['alignment']} | spread {s['spread']['status']} | DECISION: {s['decision']}")
+        if dg:
+            out.append(f"    why: {dg['explanation']}")
         for p in s["plans"][:4]:
             if p.get("status") == "INSUFFICIENT_DATA":
                 out.append(f"    {p['group_id']}: insufficient data")
                 continue
             tps = " ".join(f"{x['name']} {x['price']} (RR {x['rr_gross']}/~{x['rr_net_est']})" for x in p["targets"]) or "no structural target"
             issues = p["technical_rejections"] + p["data_rejections"] + p["account_rejections"] + p["account_limitations"]
-            out.append(f"    {p['direction']:<8} {p['lifecycle_state']:<24} {p['side']:<6} CSS {p['score']['total']:>5} | entry {p['entry']['type']} "
+            out.append(f"    {p['direction']:<8} {p['lifecycle_state']:<18} {p.get('opportunity_class', ''):<38} "
+                       f"{p.get('entry_type') or '':<22} {p.get('setup_id') or p['group_id']}")
+            out.append(f"             {p['side']:<6} CSS {p['score']['total']:>5} | entry {p['entry']['type']} "
                        f"{p['entry']['price']} [{p['entry']['range_low']}-{p['entry']['range_high']}] SL {p['stop_loss']['price']} "
                        f"({p['stop_loss']['distance_atr']} ATR) {tps}")
             out.append(f"             risk ${p['money']['risk_money_gross']} (+est. cost ${p['costs']['total_cost_money_est']}) vs cap "
                        f"${p['money']['risk_cap_money']} | margin ${p['money']['margin']} | technical {p['technical_status']} | "
                        f"eligibility {p['trade_eligibility']} | expires {_ts(p['expiry_time_raw'])}"
                        + (f" | issues: {', '.join(issues)}" if issues else ""))
+    fn = summary.get("funnel")
+    if fn:
+        out += ["", "funnel (candidates by class): " + ", ".join(f"{k} {v}" for k, v in fn["candidates_by_class"].items() if v),
+                "failed checks (overlapping): " + (", ".join(f"{k} {v}" for k, v in fn["failed_checks"].items()) or "none"),
+                "not evaluated: " + (", ".join(f"{k} {v}" for k, v in fn["not_evaluated_checks"].items()) or "none")]
     return "\n".join(out)
 
 

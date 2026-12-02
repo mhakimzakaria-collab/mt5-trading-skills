@@ -11,6 +11,7 @@ from ..core.config import resolve_path
 from ..core import profiles
 from ..core.hashing import canonical_hash
 from ..decision import account as account_mod
+from ..decision import diagnostics
 from ..decision.plan import build_plan
 from . import analysis
 from .snd_runner import snapshot_frame
@@ -86,13 +87,19 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
     frames = {tf: snapshot_frame(snap, e["broker_symbol"], tf) for tf in analysis.ALL_TFS}
     res, P = analysis.run_symbol(e["canonical"], frames, cfg, quote=e.get("quote"), point=(e.get("spec") or {}).get("point"))
     if res.get("status") != "OK":
-        return res, P, {"canonical": e["canonical"], "status": res.get("status"), "plans": []}
+        o = {"canonical": e["canonical"], "status": res.get("status"), "reason": res.get("reason"), "plans": [],
+             "decision": "NO TRADE"}
+        o["diagnostics"] = diagnostics.explain_symbol(o)
+        return res, P, o
     plans = []
     for s in res.get("opportunities", res["setups"]):
         p = build_plan(s, res, P, e, cfg, mode, acct, calc)
         if p:
+            p["profile"] = s.get("profile") or cfg["engine"].get("profile")
             plans.append(p)
     single_entry(plans)
+    for p in plans:
+        diagnostics.annotate(p)
     order = {"ENTRY_READY": 0, "RISK_VALIDATED": 1, "ENTRY_CANDIDATE": 2, "CONFIRMED": 3, "AWAITING_PULLBACK": 4,
              "TAPPED": 5, "POTENTIAL": 6, "REJECTED": 7, "CONSUMED": 8, "EXPIRED": 9, "INVALIDATED": 10}
     plans.sort(key=lambda p: (order.get(p.get("lifecycle_state"), 9), -(p.get("score") or {}).get("total", 0),
@@ -113,6 +120,7 @@ def plan_symbol(e: dict, snap: dict, cfg: dict, mode: str, acct: dict, calc=None
         "decision": next((p["direction"] for p in plans if p["lifecycle_state"] == "ENTRY_READY"),
                          "WAIT" if any(p["direction"] == "WAIT" for p in plans) else "NO TRADE"),
     }
+    out["diagnostics"] = diagnostics.explain_symbol(out)
     out["result_hash"] = canonical_hash(out)
     return res, P, out
 
@@ -141,7 +149,9 @@ def run(snap: dict, cfg: dict, mode: str = "MARKET_INTELLIGENCE", scenario: str 
         if want and e["canonical"].upper() not in want:
             continue
         if not e["broker_symbol"] or e["broker_symbol"] not in snap["candles"]:
-            summary["symbols"].append({"canonical": e["canonical"], "status": "NO_DATA", "plans": [], "decision": "NO TRADE"})
+            o = {"canonical": e["canonical"], "status": "NO_DATA", "plans": [], "decision": "NO TRADE"}
+            o["diagnostics"] = diagnostics.explain_symbol(o)
+            summary["symbols"].append(o)
             continue
         res, P, out = plan_symbol(e, snap, cfg, mode, acct, calc)
         summary["symbols"].append(out)
@@ -165,4 +175,5 @@ def run(snap: dict, cfg: dict, mode: str = "MARKET_INTELLIGENCE", scenario: str 
         for p in s.get("plans", []):
             k = p.get("lifecycle_state")
             summary["totals"]["by_state"][k] = summary["totals"]["by_state"].get(k, 0) + 1
+    summary["funnel"] = diagnostics.funnel(summary)
     return summary
