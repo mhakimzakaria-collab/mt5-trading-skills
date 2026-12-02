@@ -51,7 +51,10 @@ win probabilities. No BUY/SELL is produced before Phase 4 risk and eligibility c
 
 
 def run(snap: dict, cfg: dict, only: list[str] | None = None, out_dir: Path | None = None,
-        charts: bool = False) -> dict:
+        charts: bool = False, profile: str | None = None, entry_types: list[str] | None = None) -> dict:
+    from ..core import profiles
+
+    cfg = profiles.resolve(cfg, profile, entry_types)
     want = {o.upper() for o in only} if only else None
     summary = {"run_id": snap["run_id"], "snapshot_hash": snap["snapshot_hash"], "mode": "MARKET_INTELLIGENCE",
                "clock": {k: snap["clock"].get(k) for k in ("current_offset", "dst_calendar", "historical_conversion")},

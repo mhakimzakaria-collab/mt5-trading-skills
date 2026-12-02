@@ -58,12 +58,37 @@ def aggregate(m5: pd.DataFrame, sec: int) -> pd.DataFrame:
     return a.rename(columns={"b": "time_raw"}).drop(columns=["last"])
 
 
-def synthetic_snapshot(seed: int, cut: int | None = None) -> dict:
+def synthetic_m1(m5: pd.DataFrame, seed: int = 0) -> pd.DataFrame:
+    """Deterministic M1 candles consistent with the M5 candles (Phase 4.1, for the experimental M1 profile C).
+
+    Each M5 candle is split into five M1 candles along a seeded path open -> ... -> close that visits the M5 high
+    and low exactly once, so the M1 series aggregates back to the identical M5 OHLC. Synthetic, not market data."""
+    rng = np.random.RandomState(10_000 + seed)
+    rows = []
+    for r in m5.itertuples(index=False):
+        o, h, l, c = float(r.open), float(r.high), float(r.low), float(r.close)
+        a, b = sorted(rng.choice([1, 2, 3, 4], 2, replace=False))
+        lo_first = rng.rand() < (0.7 if c >= o else 0.3)
+        pts = [o] + [float(rng.uniform(l, h)) for _ in range(4)] + [c]
+        pts[a], pts[b] = (l, h) if lo_first else (h, l)
+        vol = max(int(r.tick_volume) // 5, 1)
+        for k in range(5):
+            x, y = round(pts[k], 2), round(pts[k + 1], 2)
+            rows.append((int(r.time_raw) + 60 * k, x, max(x, y), min(x, y), y, vol, int(r.spread)))
+    return pd.DataFrame(rows, columns=["time_raw", "open", "high", "low", "close", "tick_volume", "spread"])
+
+
+def synthetic_snapshot(seed: int, cut: int | None = None, m1: bool = False) -> dict:
     m5 = synthetic_m5(seed=seed)
     if cut:
         m5 = m5.iloc[:cut].reset_index(drop=True)
     m5["is_closed"] = True
-    frames = {"M5": m5, "M1": m5.iloc[0:0].assign(is_closed=pd.Series(dtype=bool))}
+    if m1:
+        m1f = synthetic_m1(m5, seed)
+        m1f["is_closed"] = True
+    else:
+        m1f = m5.iloc[0:0].assign(is_closed=pd.Series(dtype=bool))
+    frames = {"M5": m5, "M1": m1f}
     for tf, sec in (("M15", 900), ("M30", 1800), ("H1", 3600), ("D1", 86400)):
         frames[tf] = aggregate(m5, sec)
     last = float(m5["close"].iloc[-1])
@@ -84,12 +109,12 @@ def synthetic_snapshot(seed: int, cut: int | None = None) -> dict:
                                   "lot_normalisation": {"lots": 0.01, "status": "OK"}}}
     clock = {"status": "SYNTHETIC", "current_offset": {"status": "NOT_APPLICABLE"}, "dst_calendar": {"status": "NOT_APPLICABLE"},
              "historical_conversion": {"status": "NOT_APPLICABLE"}, "current_offset_hours": None}
-    return {"run_id": f"SYNTHETIC-DEMO-seed{seed}" + (f"-cut{cut}" if cut else ""), "snapshot_hash": "synthetic", "clock": clock, "news_status": "UNAVAILABLE",
+    return {"run_id": f"SYNTHETIC-DEMO-seed{seed}" + (f"-cut{cut}" if cut else "") + ("-m1" if m1 else ""), "snapshot_hash": "synthetic", "clock": clock, "news_status": "UNAVAILABLE",
             "account": {"balance_read": False, "currency": "USD"}, "symbols": [sym], "candle_columns": CANDLE_COLUMNS,
             "candles": {"SYNTH": candles}}
 
 
-PINNED = (2, 2094)  # found once by a deterministic replay search over synthetic seeds; reproducible
+PINNED = (2, 2468)  # Phase 4.1 re-pin (was (2, 2094) in v0.4.0, see CHANGELOG); deterministic search; reproducible
 
 
 def run_demo(cfg: dict, out: str | None = None, seeds=range(1, 60)) -> Path:

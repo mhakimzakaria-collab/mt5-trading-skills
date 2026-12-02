@@ -90,8 +90,14 @@ class TestEntry(unittest.TestCase):
         self.assertIn("CHoCH/BOS up", p["entry"]["required_confirmation"])
 
     def test_departed_is_no_trade(self):
+        """Phase 4.1 (verified bug fix, P1): v0.4.0 made CONFIRMED_PRICE_DEPARTED a terminal NO TRADE state, which
+        destroyed the confirmation before the pullback could return. Departure is now a flag: the setup stays
+        AWAITING_PULLBACK (WAIT, never actionable) until it expires. v0.4.0 expectation was
+        (CONFIRMED_PRICE_DEPARTED, NO TRADE, INVALID); the "never actionable while departed" guarantee is kept."""
         p = make(price=103.0, state="CONFIRMED_PRICE_DEPARTED")[0]
-        self.assertEqual((p["lifecycle_state"], p["direction"], p["technical_status"]), ("CONFIRMED_PRICE_DEPARTED", "NO TRADE", "INVALID"))
+        self.assertEqual((p["lifecycle_state"], p["direction"], p["technical_status"]), ("AWAITING_PULLBACK", "WAIT", "WAITING"))
+        self.assertTrue(p["entry"]["price_departed"])
+        self.assertNotIn(p["direction"], ("BUY", "SELL"))
 
 
 class TestStopLoss(unittest.TestCase):
@@ -261,13 +267,27 @@ class TestAccountPolicy(unittest.TestCase):
 
 class TestRestrictions(unittest.TestCase):
     def test_single_entry_per_symbol(self):
-        p1, p2 = make(price=100.6)[0], make(price=100.6)[0]
+        """ACCOUNT_AWARE: identical to v0.4.0 (the lower-ranked ENTRY_READY plan is REJECTED / NO TRADE)."""
+        p1, p2 = make(price=100.6, mode="ACCOUNT_AWARE")[0], make(price=100.6, mode="ACCOUNT_AWARE")[0]
         p2["group_id"] = "G2"
         p2["score"]["total"] = p1["score"]["total"] - 5
         plan_runner.single_entry([p1, p2])
         self.assertEqual(p1["lifecycle_state"], "ENTRY_READY")
         self.assertEqual((p2["lifecycle_state"], p2["direction"]), ("REJECTED", "NO TRADE"))
+        self.assertIn("SINGLE_ENTRY_SUPERSEDED", p2["account_rejections"])
+
+    def test_single_entry_market_intelligence_flags_only(self):
+        """Phase 4.1 (P1, separation of technical validity and account eligibility): in MARKET_INTELLIGENCE the
+        single-entry rule is an account restriction, so the superseded plan keeps its technical state and is
+        flagged (v0.4.0 rejected it there too). Only the top-ranked plan drives the symbol decision."""
+        p1, p2 = make(price=100.6)[0], make(price=100.6)[0]
+        p2["group_id"] = "G2"
+        p2["score"]["total"] = p1["score"]["total"] - 5
+        plan_runner.single_entry([p1, p2])
+        self.assertEqual(p1["lifecycle_state"], "ENTRY_READY")
         self.assertIn("SINGLE_ENTRY_SUPERSEDED", p2["account_limitations"])
+        self.assertEqual(p2["account_eligibility"], "INELIGIBLE")
+        self.assertEqual(p2["single_entry_superseded_by"], p1.get("setup_id") or p1["group_id"])
 
     def test_position_limit(self):
         cfg = load_config()

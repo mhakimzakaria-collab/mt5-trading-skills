@@ -1,4 +1,6 @@
 # Engine settings. Copy to config/engine.yaml to customise.
+config_schema: 2               # 1 = v0.4.0-alpha, 2 = Phase 4.1; a local *.example.yaml copy with another
+                               # schema is refused with migration instructions (core/config.py)
 mt5:
   terminal_path: auto          # attach to the running terminal; no login/password is ever read
   connect_timeout_ms: 60000
@@ -125,7 +127,8 @@ confluence:
   htf: H1
   prox_atr: 0.5
   watch_atr: 3.0
-  max_chase_atr: 1.0           # confirmed but farther than this -> CONFIRMED_PRICE_DEPARTED
+  max_chase_atr: 1.0           # confluence entry_window LABEL only (NEAR vs DEPARTED); the pending-pullback
+                               # limit distance is setup.pullback_limit_max_atr
   tap_recency_bars: 8
   confirm_window_bars: 24
   lookback_bars: 16
@@ -134,7 +137,6 @@ confluence:
 
 plan:                          # Phase 4 trade plans (decision/plan.py). PROVISIONAL until historical validation.
   entry_dev_atr: 0.25            # max acceptable entry deviation beyond the entry range (no chasing)
-  max_chase_atr: 1.0
   sl_buffer_atr: 0.15            # stop buffer = max(0.15 ATR, 2 x reference spread) beyond the structural anchor
   sl_spread_mult: 2.0
   sweep_window_atr: 1.0          # sweep extreme since the tap extends the anchor if within 1 ATR of the zone distal
@@ -147,11 +149,72 @@ plan:                          # Phase 4 trade plans (decision/plan.py). PROVISI
   min_rr_gross: 1.5              # technical minimum (TP1)
   min_rr_net: 1.5                # execution minimum after estimated costs (account/execution check)
   max_cost_share_of_sl: 0.15
-  potential_valid_bars_m15: 8
-  tapped_valid_bars_m5: 24
-  confirmed_valid_bars_m5: 6
+  tapped_valid_bars_m5: 24       # legacy confluence-only setups (v0.4.0 path used by hand-built setups)
+  confirmed_valid_bars_m5: 6     # legacy confluence-only setups; persistent setups use setup.confirmed_valid_minutes
+  target_policy: NEAREST         # NEAREST (TP1 = nearest structural candidate) | FIRST_MEANINGFUL (research)
+  meaningful_tp_atr: 1.0         # FIRST_MEANINGFUL: minor-timeframe candidates closer than this are obstacles, not TP1
   stale_candle_seconds: 660
   score_weights: {zone_quality: 15, snr_confluence: 10, market_structure: 15, htf_alignment: 15, entry_confirmation: 15, volatility: 10, execution: 10, net_rr: 10}
+
+setup:                         # Phase 4.1 persistent setup lifecycle (engines/setups.py). A1 defaults; PROVISIONAL.
+  walk_tf: M5                    # candles walked from zone availability to T (closed candles only)
+  rearm_atr: 0.5                 # distinct touch: a close >= 0.5 ATR(M15) beyond the near edge re-arms the zone
+  entry_dev_atr: 0.25            # MARKET entry only inside the range or <= 0.25 ATR beyond the near edge
+  pullback_limit_max_atr: 1.0    # pending pullback LIMIT only while price is within 1.0 ATR (v0.4.0 max chase); null = unbounded
+  tapped_valid_minutes: 120      # first touch -> confirmation window (v0.4.0: 8 x M15 = 24 x M5)
+  confirmed_valid_minutes: 120   # confirmation visible -> entry window (awaiting pullback included)
+  confirmations: [STRUCTURE]     # STRUCTURE | REJECTION | SWEEP_RECLAIM | M1_STRUCTURE | M1_SWEEP_RECLAIM
+  structure_tf: M5
+  structure_degrees: [external, internal]
+  require_reconfirmation: false  # true: a new distinct touch after confirmation requires a new confirmation
+  revoke_on_failed_break: true   # a confirming break later REJECTED revokes the confirmation (unless consumed)
+  exhausted_entry_anchor: false  # EXPERIMENTAL, off, not approved: true lets an EXHAUSTED zone anchor / define a Type 2 entry (flagged)
+  invalidation_close_atr: 0.10   # M15 close beyond the frozen anchor distal by 0.10 ATR invalidates the setup
+  contradiction: M15_SIGNIFICANT_CHOCH   # or M5_CHOCH
+  terminal_display_minutes: 60   # consumed / expired / invalidated setups stay visible for this long
+  watch_atr: 3.0
+  rejection_body_ratio: 0.5
+  rejection_close_frac: 0.6
+  sweep_zone_atr: 0.5
+  fresh_min_zone_score: 70.0     # type 1 (experimental)
+  fresh_limit_max_atr: 1.5
+  retest_band_atr: 0.25          # type 3 (experimental)
+  retest_require_accepted: true
+  retest_degrees: [external]
+  retest_valid_minutes: 180
+  retest_max_breaks: 2
+
+profiles:                        # trading profiles x entry types (core/profiles.py; docs/trading-profiles.md)
+  default: A1                    # Profile A (v0.4.0-alpha) is reproducible only from the release tag
+  A1:
+    description: corrected conservative (v0.4.0 rules + verified fixes, persistent confirmation, second-touch pullback)
+    entry_types: [SND_CONFIRMED_PULLBACK]
+    setup: {}
+    plan: {}
+  B:
+    description: balanced research profile - wider confirmation evidence, unbounded pullback limit, retest entries
+    experimental: true
+    entry_types: [SND_CONFIRMED_PULLBACK, BREAKOUT_RETEST]
+    setup:
+      confirmations: [STRUCTURE, REJECTION, SWEEP_RECLAIM]
+      pullback_limit_max_atr: null   # pending pullback limit at the frozen near edge however far price departed
+      confirmed_valid_minutes: 180
+    plan:
+      target_policy: FIRST_MEANINGFUL
+  C:
+    description: aggressive M1 research profile - M1 walk and triggers, short windows, strict spread gate
+    experimental: true
+    entry_types: [SND_CONFIRMED_PULLBACK, SND_FRESH_FIRST_TOUCH]
+    setup:
+      walk_tf: M1                    # falls back to M5 (disclosed) when no M1 candles exist
+      confirmations: [M1_STRUCTURE, M1_SWEEP_RECLAIM, STRUCTURE, REJECTION]
+      contradiction: M5_CHOCH
+      tapped_valid_minutes: 45
+      confirmed_valid_minutes: 45
+      terminal_display_minutes: 30
+    plan:
+      spread_gate: NORMAL_ONLY       # an ELEVATED spread also blocks execution (M1 targets are small)
+      max_sl_atr: 1.5
 
 indicators:                    # passed to mt5_gdrive.analysis.indicators (reused, unchanged)
   ema_fast: 50

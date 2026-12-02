@@ -7,7 +7,7 @@ This file is the primary briefing for **Claude Code, ChatGPT, OpenAI Codex and a
 
 **It is not an Expert Advisor and must never execute trades.**
 
-Current phase: **Phases 1–4 complete (v0.4.0-alpha).** Phase 5 (Asset Behaviour Profiling) has not started and requires the maintainer's approval.
+Current phase: **Phases 1–4 complete (v0.4.0-alpha). Phase 4.1 (opportunity calibration) is implemented on `feature/phase-4.1-opportunity-calibration` (unreleased; historical calibration not done).** Phase 5 (Asset Behaviour Profiling) has not started and requires the maintainer's approval.
 
 ## 2. Architecture and module responsibilities
 | Path | Responsibility |
@@ -16,8 +16,10 @@ Current phase: **Phases 1–4 complete (v0.4.0-alpha).** Phase 5 (Asset Behaviou
 | `src/scalpkit/providers/` | Interchangeable market-data providers: live MT5 (Windows, optional), saved snapshot, historical CSV, synthetic, remote-API placeholder. The engine only consumes their snapshot-shaped output |
 | `src/scalpkit/adapter/` | `mt5_readonly` (allow-list + `order_calc_*`, deny-list), `symbols` (broker resolution), `specs` (contract specs, quotes, lots, calculators), `clock` (runtime verification), `candles`, `market` (hashed snapshot) |
 | `src/scalpkit/core/` | `config` (packaged defaults + local overrides), `hashing`, `gaps` (gap classification; never fill candles), `atr` |
-| `src/scalpkit/engines/` | `snd`, `swings`, `structure`, `snr`, `volatility`, `zone_groups`, `confluence`, `analysis` (multi-timeframe orchestration), runners |
-| `src/scalpkit/decision/` | `plan` (entry/SL/TP/costs/money/eligibility), `lifecycle`, `score` (Current Setup Score), `account` (kill switches) |
+| `src/scalpkit/engines/` | `snd`, `swings`, `structure`, `snr`, `volatility`, `zone_groups`, `setups` (persistent setup lifecycle, entry types 1/2/3), `confluence`, `analysis` (multi-timeframe orchestration), runners |
+| `src/scalpkit/decision/` | `plan` (entry/SL/TP/costs/money/eligibility), `lifecycle`, `diagnostics` (opportunity classes, reasons, funnel), `score` (Current Setup Score), `account` (kill switches) |
+| `src/scalpkit/core/profiles.py` | trading profiles (A1 default; B, C experimental) × entry types; Profile A = the v0.4.0-alpha tag only |
+| `src/scalpkit/research/` | offline replay, simulated fills, metrics, splits / holdout lock, benchmark, bootstrap, ablation (never live, never orders) |
 | `src/scalpkit/report/` | text reports, SVG/HTML charts (**rendering only**, no analysis logic) |
 | `src/scalpkit/demo.py` | offline synthetic demonstration |
 | `src/scalpkit/cli.py` | command line (`masi` / `python -m scalpkit`) |
@@ -44,14 +46,16 @@ masi safety                 # read-only allow/deny lists
 3. **ATR-normalised thresholds** only, never fixed price distances. Keep the price-scaling invariance tests passing.
 4. **Risk policy.** Do not change it without explicit approval:
    - reference balance USD 100, leverage 1:500, fixed lot 0.01;
-   - default risk cap **2%**; 3% / 5% only as explicitly selected research scenarios; never raised automatically;
+   - default risk cap **2%**; 1% / 3% / 5% only as explicitly selected research scenarios; never raised automatically;
    - single entry, max one open position;
+   - a trade whose estimated loss would breach the active floor is rejected; `EQUITY_NEAR_FLOOR` is advisory only;
+   - execution checks (cost, net RR, spread, quote, trade mode) bind in both modes; profiles never override `risk.yaml`;
    - USD 50 realized-balance hard stop until the HWM reaches USD 300, then a persistent 25% trailing drawdown;
    - **never tighten a structural stop loss to satisfy the risk cap**;
    - **never fabricate targets**;
    - hard rejections always override scores;
    - the broker calculator is authoritative for money when available; otherwise use a labelled conservative estimate.
-5. **Honesty.** Scores are provisional rankings, **not probabilities**. Never claim profitability, accuracy or win rates without out-of-sample validation. Report NO TRADE when nothing qualifies, and never fabricate live opportunities. Public examples must be synthetic.
+5. **Honesty.** Scores are provisional rankings, **not probabilities**. Synthetic replay results test the machinery, not edge; never present them as performance. Keep the research holdout locked until a configuration is frozen. Never claim profitability, accuracy or win rates without out-of-sample validation. Report NO TRADE when nothing qualifies, and never fabricate live opportunities. Public examples must be synthetic.
 6. **Candles are never filled or interpolated.** Unexplained gaps break continuity.
 
 ## 5. Sensitive data handling
@@ -68,6 +72,8 @@ masi safety                 # read-only allow/deny lists
 
 ## 7. Regression testing requirements
 - Run the full suite on every change. Add tests for new behaviour, plus a replay test for any new engine.
+- Setup-lifecycle changes need BUY **and** SELL scenarios (`tests/scenarios.py` mirrors them) and a prefix-invariance check; optimisations need an equivalence test (`tests/test_phase41_research.py`).
+- When a test encoded a verified bug, change it with a docstring explaining why, and keep baseline evidence (`scripts/baseline_compare.py` against `v0.4.0-alpha`).
 - Do not delete or weaken existing tests, safety checks or trading filters to make tests pass.
 - For packaging changes, also build the wheel and run `masi demo` from a clean virtual environment, as CI does.
 

@@ -29,11 +29,16 @@ Conflicts (HTF opposite, D1 opposite, opposing level/zone near, congestion, spre
 
 from __future__ import annotations
 
+from .setups import departure_atr
+
 TF_SECONDS = {"D1": 86400, "H1": 3600, "M30": 1800, "M15": 900, "M5": 300, "M1": 60}
 DEFAULTS = {"prox_atr": 0.5, "watch_atr": 3.0, "max_chase_atr": 1.0, "tap_recency_bars": 8, "confirm_window_bars": 24,
             "lookback_bars": 16, "obstacle_atr": 1.0, "setup_tf": "M15", "entry_tf": "M5", "htf": "H1",
             "weights": {"zone_quality": 20, "level_confluence": 15, "htf_structure": 20, "liquidity": 10,
                         "ltf_confirmation": 15, "setup_structure": 10, "volatility": 10}}
+RANK = {"CONFIRMED_SETUP": 0, "TAPPED_AWAITING_CONFIRMATION": 1, "CONFIRMED_AWAITING_PULLBACK": 2,
+        "CONFIRMED_PRICE_DEPARTED": 2, "POTENTIAL_SETUP": 3, "SETUP_CONSUMED": 4, "SETUP_EXPIRED": 4,
+        "SETUP_INVALIDATED": 4, "NOT_NEAR": 5}
 NOTE = ("Confluence score ranks technical alignment (0-100). It is NOT a win probability and NOT a trade "
         "signal: BUY/SELL decisions require Phase 4 risk, cost and eligibility checks.")
 
@@ -48,7 +53,11 @@ def _gap_to(lo, hi, a, b):
 
 def assess(groups: list[dict], congestion: list[dict], zones_by_id: dict, levels: list[dict], structure: dict,
            regime: dict, price: float, asof_raw: int, atr_setup: float, spread_status: str | None,
-           params: dict | None = None) -> list[dict]:
+           params: dict | None = None, confirmations: dict | None = None) -> list[dict]:
+    """``confirmations`` (Phase 4.1): {group_id: confirmation} from the persistent setup lifecycle
+    (engines/setups.py). When given, family E is the live setup's confirmation (it survives later touches) and
+    is 0 for groups without a live confirmed setup. Without it (stand-alone use) family E only counts while the
+    group is TAPPED, so a stale confirmation never inflates the score of a setup that is no longer tapped."""
     q = {**DEFAULTS, **(params or {})}
     w = {**DEFAULTS["weights"], **((params or {}).get("weights") or {})}
     stf, etf, htf = q["setup_tf"], q["entry_tf"], q["htf"]
@@ -58,7 +67,9 @@ def assess(groups: list[dict], congestion: list[dict], zones_by_id: dict, levels
     for g in groups:
         d = 1 if g["side"] == "DEMAND" else -1
         lo, hi = g["envelope"]["low"], g["envelope"]["high"]
-        dist = d * (price - g["proximal"]) / atr_setup  # >= 0: price on the away side
+        # unified departure rule (engines/setups.departure_atr): measured from the entry-range (core) near edge
+        ref_edge = (g["core"]["high"] if d == 1 else g["core"]["low"]) if "core" in g else g["proximal"]
+        dist = departure_atr(d, price, ref_edge, atr_setup)  # >= 0: price on the away side
         inside = lo <= price <= hi
         # latest tap of any member zone
         visits = []
@@ -112,7 +123,17 @@ def assess(groups: list[dict], congestion: list[dict], zones_by_id: dict, levels
         fam["liquidity"], why["liquidity"] = liq, lwhy
         # E
         conf, cwhy, conf_ev = 0.0, "no LTF confirmation after the latest tap", None
-        if last_visit is not None:
+        if confirmations is not None:
+            c0 = confirmations.get(g["group_id"])
+            if c0:
+                conf = float(c0.get("value") or 0.0)
+                cwhy = f"persistent {c0.get('type')} confirmation ({c0.get('timeframe')} {c0.get('kind')} at {c0.get('time_raw')})"
+                conf_ev = {"timeframe": c0.get("timeframe"), "degree": c0.get("degree"), "kind": c0.get("kind"),
+                           "level": c0.get("level"), "break_time_raw": c0.get("time_raw"), "acceptance": c0.get("acceptance"),
+                           "type": c0.get("type"), "visible_time_raw": c0.get("visible_time_raw")}
+            else:
+                cwhy = "no live confirmed setup on this group"
+        elif last_visit is not None and tapped:
             win_end = last_visit + q["confirm_window_bars"] * TF_SECONDS[etf]
             want_k = ("CHOCH_UP", "BOS_UP") if d == 1 else ("CHOCH_DOWN", "BOS_DOWN")
             for deg, val in (("external", 1.0), ("internal", 0.7)):
@@ -191,6 +212,5 @@ def assess(groups: list[dict], congestion: list[dict], zones_by_id: dict, levels
                 "note": "reference prices only; entries, SL and TP are produced in Phase 4"},
             "recommendation": None, "note": NOTE,
         })
-    rank = {"CONFIRMED_SETUP": 0, "TAPPED_AWAITING_CONFIRMATION": 1, "CONFIRMED_PRICE_DEPARTED": 2,
-            "POTENTIAL_SETUP": 3, "NOT_NEAR": 4}
+    rank = RANK
     return sorted(out, key=lambda x: (rank[x["setup_state"]], -x["confluence_score"], x["group_id"]))

@@ -1,0 +1,20 @@
+{
+  "provider": "synthetic",
+  "source": "2:2600",
+  "profile": "A1",
+  "entry_types": null,
+  "mode": "MARKET_INTELLIGENCE",
+  "warmup_bars": 600,
+  "stride_bars": 6,
+  "splits": [0.6, 0.2, 0.2],
+  "unlock_holdout": false,
+  "fill": {"ambiguity": "CONSERVATIVE", "target_index": 0, "max_hold_minutes": 240, "max_pending_minutes": 120},
+  "cost_scenarios": [
+    {"name": "base", "spread_mult": 1.0, "slippage_mult": 1.0, "commission_per_lot": null},
+    {"name": "stressed", "spread_mult": 1.5, "slippage_mult": 2.0, "commission_per_lot": 7.0}
+  ],
+  "benchmark": {"random_reps": 20, "seed": 7},
+  "bootstrap": {"reps": 1000, "seed": 11, "block": null},
+  "workers": 4,
+  "engine_overrides": {}
+}
